@@ -14,6 +14,8 @@ pub(super) use menu::{catalog_icon, clicked, command, offer};
 mod item;
 pub(super) use item::marked;
 pub(crate) use item::{ITEM, drops, refuse_placement};
+#[cfg(test)]
+pub(super) use item::{register, returns_device};
 pub(crate) static TICKETS: OnceLock<mod_api::TicketController> = OnceLock::new();
 const BLOCK: &str = "minecraft:lodestone";
 const KEY: &str = "chunk_loaders";

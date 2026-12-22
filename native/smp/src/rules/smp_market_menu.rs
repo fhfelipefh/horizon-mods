@@ -457,7 +457,8 @@ pub fn categories(
 pub struct Menus {
     pub profiles: HashMap<u128, Profile>,
     pub popular: HashMap<String, usize>,
-    pub popular_hour: i64,
+    /// The hour and replay the counts are from.
+    pub popular_seen: Option<(i64, u64)>,
     pub dirty: bool,
     pub read_only: bool,
     pub shown: HashMap<u128, Vec<Cell>>,
