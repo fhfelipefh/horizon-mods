@@ -1887,7 +1887,7 @@ fn a_saved_high_demand_sort_stays_readable_by_older_builds() {
     let saved: serde_json::Value = serde_json::from_slice(&file).unwrap();
     assert_eq!(saved[DUCKY.to_string()]["sort"], "Popular");
     assert_eq!(
-        trading::load_menus(&dir).prefs_of(DUCKY).sort,
+        trading::load_menus(&dir).profiles[&DUCKY].sort,
         smp_market_menu::Sort::Demand
     );
     std::fs::remove_dir_all(dir).unwrap();
