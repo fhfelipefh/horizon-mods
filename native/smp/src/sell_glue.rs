@@ -43,6 +43,8 @@ pub(super) struct SellBox {
     offers: Option<OfferPlan>,
     /// When those offers last changed under the player: a click soon after was aimed at the old ones.
     offers_changed: Option<i64>,
+    /// Whether the player moved items since `offers` was made.
+    edited: bool,
 }
 
 /// Host operations used by `/sell`, implemented by `Game` in production and a lightweight fake in unit tests.
@@ -242,6 +244,17 @@ fn offered(plan: Option<&OfferPlan>) -> Vec<(&str, u32, i64)> {
             .iter()
             .map(|q| (q.item.as_str(), q.qty, q.unit_price))
             .collect()
+    })
+}
+
+/// Whether an item that both plans offer has a new price.
+fn repriced(old: &OfferPlan, new: Option<&OfferPlan>) -> bool {
+    new.is_some_and(|new| {
+        old.entries.iter().any(|o| {
+            new.entries
+                .iter()
+                .any(|n| n.item == o.item && n.unit_price != o.unit_price)
+        })
     })
 }
 
@@ -539,10 +552,14 @@ pub(super) fn render_open(
         .as_ref()
         .map_or_else(|_| crate::now_ms(), |e| e.now);
     let b = smp.sell_boxes.get_mut(&uuid)?;
-    if b.offers
-        .as_ref()
-        .is_some_and(|old| offered(Some(old)) != offered(offers.as_ref()))
-    {
+    let edited = std::mem::take(&mut b.edited);
+    if b.offers.as_ref().is_some_and(|old| {
+        if edited {
+            repriced(old, offers.as_ref())
+        } else {
+            offered(Some(old)) != offered(offers.as_ref())
+        }
+    }) {
         b.offers_changed = Some(now);
     }
     b.offers = offers;
@@ -643,6 +660,7 @@ fn open_box(
                     quoted,
                     offers,
                     offers_changed: None,
+                    edited: false,
                 },
             );
             Vec::new()
@@ -771,8 +789,8 @@ pub(super) fn clicked(game: &mut impl SellHost, smp: &mut Smp, uuid: u128, slot:
     }
     if moved && let Some(b) = smp.sell_boxes.get_mut(&uuid) {
         b.quoted = None;
-        // The player changed the box: what it offers now is no surprise.
-        b.offers = None;
+        // The player changed the box: only a new price is a surprise now.
+        b.edited = true;
     }
     if let Some(items) = render_open(game, smp, uuid) {
         game.set_menu_items(uuid, items);
@@ -836,7 +854,7 @@ fn list_as_offers(game: &mut impl SellHost, smp: &mut Smp, uuid: u128) {
     };
     // Changed just now, by this look or a refresh the click may have overtaken.
     if b.offers_changed
-        .is_some_and(|at| now.saturating_sub(at) < OFFERS_SETTLE_MS)
+        .is_some_and(|at| (0..OFFERS_SETTLE_MS).contains(&now.saturating_sub(at)))
     {
         game.set_menu_items(uuid, items);
         game.tell_out(
@@ -1988,6 +2006,40 @@ mod tests {
             clicked(&mut host, &mut smp, me.uuid, (SIZE + 28) as i32);
             click_offers(&mut host, &mut smp, me.uuid, 10_000);
             assert_eq!(asks(&smp, me.uuid).len(), 2);
+            std::fs::remove_dir_all(dir).ok();
+        }
+
+        #[test]
+        fn moving_another_item_does_not_hide_a_new_price() {
+            // A deposit, then a withdrawal, each redrawing the box with the undercut price.
+            for withdraw in [false, true] {
+                let (mut host, mut smp, me, dir) =
+                    diamonds_on_offer(&format!("offers-moved-{withdraw}"));
+                host.give_slot(me.uuid, 1, "minecraft:emerald", 8);
+                if withdraw {
+                    clicked(&mut host, &mut smp, me.uuid, (SIZE + 28) as i32);
+                }
+                let shown = shown_price(&smp, me.uuid);
+                undercut(&host, &mut smp, shown - 10);
+                let slot = if withdraw { 1 } else { SIZE + 28 };
+                clicked(&mut host, &mut smp, me.uuid, slot as i32);
+                click_offers(&mut host, &mut smp, me.uuid, 10_050);
+                assert!(asks(&smp, me.uuid).is_empty(), "withdraw: {withdraw}");
+                click_offers(&mut host, &mut smp, me.uuid, 11_000);
+                assert_eq!(asks(&smp, me.uuid)[0].2, shown - 11);
+                std::fs::remove_dir_all(dir).ok();
+            }
+        }
+
+        #[test]
+        fn a_clock_set_back_does_not_block_the_list_button() {
+            let (mut host, mut smp, me, dir) = diamonds_on_offer("offers-clock");
+            let shown = shown_price(&smp, me.uuid);
+            undercut(&host, &mut smp, shown - 10);
+            click_offers(&mut host, &mut smp, me.uuid, 10_000);
+            assert!(asks(&smp, me.uuid).is_empty());
+            click_offers(&mut host, &mut smp, me.uuid, 5_000);
+            assert_eq!(asks(&smp, me.uuid)[0].2, shown - 11);
             std::fs::remove_dir_all(dir).ok();
         }
 
