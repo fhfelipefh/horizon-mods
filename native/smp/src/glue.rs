@@ -2162,6 +2162,10 @@ fn home_refusal(smp: &Smp, players: &[NativeServerPlayer], who: u128, line: &str
         (Some("sethome"), _) | (Some("team"), Some("sethome")) => {}
         _ => return None,
     }
+    // `/smp off claims` lifts the claim rules, also when claims can't be read.
+    if !smp.switches.on(Part::Claims) {
+        return None;
+    }
     let Ok(claims) = &smp.claims else {
         return Some(Out::Error(
             "Claim permissions are unavailable. Try again later.".into(),
@@ -6868,7 +6872,10 @@ pub(crate) fn tick(game: &mut Game<'_>) {
         let _span = crate::spans::guard("smp_places");
         let (o, go) = if places_on {
             p.check_home_trips(
-                |who, at| smp.claims.as_ref().is_ok_and(|c| c.allows_home(who, at)),
+                |who, at| {
+                    !smp.switches.on(Part::Claims)
+                        || smp.claims.as_ref().is_ok_and(|c| c.allows_home(who, at))
+                },
                 |who, serial, name, at| {
                     smp.team_trust_on
                         && smp
