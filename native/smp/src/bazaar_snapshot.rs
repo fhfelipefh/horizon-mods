@@ -1882,6 +1882,7 @@ fn a_saved_high_demand_sort_stays_readable_by_older_builds() {
     let mut menus = smp_market_menu::Menus::default();
     menus.change_profile(DUCKY).sort = smp_market_menu::Sort::Demand;
     trading::save_menus(&dir, &mut menus);
+    assert!(smp_store::flush_dir(&dir).is_empty());
     let file = std::fs::read(dir.join("trading_preferences.json")).unwrap();
     let saved: serde_json::Value = serde_json::from_slice(&file).unwrap();
     assert_eq!(saved[DUCKY.to_string()]["sort"], "Popular");
