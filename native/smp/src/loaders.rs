@@ -27,6 +27,9 @@ const ORIGINAL_RATE: u32 = 1000;
 // not inherit the deposit. Never take the SMP lock in a block write callback.
 // Block-drop and piston hooks can run inside other host writes. Keep a
 // separate index there, without reacquiring the world state mutex.
+/// Tests that read `SITES` hold this, so another test loading its loaders can't reset it.
+#[cfg(test)]
+pub(super) static SITE_RESETS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static SITES: LazyLock<std::sync::Mutex<HashSet<Site>>> = LazyLock::new(Default::default);
 static BROKEN: LazyLock<std::sync::Mutex<HashSet<Site>>> = LazyLock::new(Default::default);
 pub(crate) struct Lodestone;
@@ -481,6 +484,8 @@ impl Loaders {
                 config.enabled = false;
             }
         }
+        #[cfg(test)]
+        let _reset = SITE_RESETS.lock().unwrap_or_else(|e| e.into_inner());
         *SITES.lock().unwrap_or_else(|e| e.into_inner()) =
             data.units.values().map(|u| u.site.clone()).collect();
         BROKEN.lock().unwrap_or_else(|e| e.into_inner()).clear();
