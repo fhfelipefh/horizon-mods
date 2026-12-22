@@ -2769,16 +2769,11 @@ fn market_console(smp: &Smp, economy: &Economy, item: Option<&str>, now: i64) ->
     if base.buy <= 0 && base.sell <= 0 {
         return vec![smp_style::info(format!("The market doesn't trade {name}."))];
     }
-    let ways = match (base.buy > 0, smp.market.can_npc_sell(&id)) {
+    let ways = match (base.buy > 0, base.sell > 0) {
         (true, true) => "to buy or sell",
         (true, false) => "to buy (the market doesn't buy it)",
         (false, true) => "to sell (the market doesn't sell it)",
-        // A sell-only item whose recipe link closed the sell side.
-        (false, false) => {
-            return vec![smp_style::info(format!(
-                "The market doesn't trade {name} right now."
-            ))];
-        }
+        (false, false) => unreachable!(),
     };
     if smp.market.config.dynamic.enabled {
         let mut sides = Vec::new();
