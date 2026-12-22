@@ -321,6 +321,10 @@ impl Claims {
             })
     }
 
+    pub fn mark_homes_dirty(&mut self) {
+        self.homes_dirty = true;
+    }
+
     pub fn take_homes_dirty(&mut self) -> bool {
         std::mem::take(&mut self.homes_dirty)
     }

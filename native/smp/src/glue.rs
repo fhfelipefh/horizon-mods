@@ -47,7 +47,7 @@ use std::{
 
 /// The mod's id, name and version.
 pub const NAME: &str = "SMP";
-pub const VERSION: &str = "0.42.1";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// `config.json` in `world/horizon-smp/`, written with its defaults the
 /// first time, and again with the keys a newer version adds (values kept).
@@ -1573,6 +1573,10 @@ fn process_region_work(
             .collect();
         for uuid in local_sells {
             smp.region.sell_refreshes.remove(&uuid);
+            // The time a change of offers is shown at.
+            if let Ok(e) = &mut smp.economy {
+                e.now = crate::now_ms();
+            }
             if let Some(items) = sell::render_open(game, smp, uuid) {
                 ops.push((uuid, items));
             }
@@ -4281,6 +4285,10 @@ fn switched(
                 }
             }
             Part::Claims => {
+                // Homes can be set anywhere meanwhile: check them again once claims are back.
+                if let Ok(c) = &mut smp.claims {
+                    c.mark_homes_dirty();
+                }
                 for (uuid, _) in smp.claim_menus.drain() {
                     if game.is_local_player(uuid) {
                         game.native_close_menu(uuid);
@@ -5988,6 +5996,9 @@ fn market_minute(game: &mut Game<'_>, smp: &mut Smp, players: &[NativeServerPlay
     let open_sells: Vec<u128> = smp.sell_boxes.keys().copied().collect();
     for uuid in open_sells {
         if game.is_local_player(uuid) {
+            if let Ok(e) = &mut smp.economy {
+                e.now = now;
+            }
             if let Some(items) = sell::render_open(game, smp, uuid) {
                 game.native_set_menu_items(uuid, items);
             }

@@ -140,10 +140,18 @@ fn fixture() -> Smp {
     }
 }
 
+/// Takes the command tree refresh a feature switch asks for.
+#[derive(Default)]
+struct QuietCommands;
+impl Commands for QuietCommands {
+    fn refresh_commands(&mut self) {}
+}
+
 // FakeHost supplies registry keys, players and transactions. Add the numbered inventory,
 // health and chest operations required by the server's real command and click handlers.
 #[derive(Default)]
 struct MenuHost {
+    quiet: QuietCommands,
     inner: FakeHost,
     window: i32,
     chest: Option<Chest>,
@@ -351,7 +359,7 @@ impl ConfigServerHost for MenuHost {
 }
 impl ServicesServerHost for MenuHost {
     fn commands(&mut self) -> &mut dyn Commands {
-        &mut self.inner.commands
+        &mut self.quiet
     }
     fn messages(&self) -> &dyn Messages {
         &self.inner.messages
@@ -1842,6 +1850,44 @@ fn restricted_claim_refuses_both_home_commands_and_cancels_warmups() {
     with_smp(|s| {
         assert_eq!(s.places.as_ref().unwrap().homes_of(DUCKY).len(), 1);
     });
+    // A home set while claims were off doesn't outlive their return.
+    let switch = |host: &mut MenuHost, line: &str| {
+        let mut game = Game::new(host);
+        game.acting = Some(DUCKY);
+        let player = game.player_info(DUCKY).unwrap();
+        let may = crate::smp_perm::Grants::at_level(3);
+        perform(&mut game, &player, may, line, &mut false);
+    };
+    switch(&mut host, "smp on claims");
+    switch(&mut host, "smp off claims");
+    host.run("team sethome base");
+    with_smp(|s| {
+        assert_eq!(
+            s.teams.as_ref().unwrap().homes_of("reds").unwrap().2.len(),
+            1
+        )
+    });
+    switch(&mut host, "smp on claims");
+    with_smp(|s| {
+        let homes = s.teams.as_ref().unwrap().homes_of("reds").unwrap().2;
+        assert!(homes.is_empty());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_saved_high_demand_sort_stays_readable_by_older_builds() {
+    let dir = audit_path().with_extension("demand-prefs");
+    let mut menus = smp_market_menu::Menus::default();
+    menus.change_profile(DUCKY).sort = smp_market_menu::Sort::Demand;
+    trading::save_menus(&dir, &mut menus);
+    let file = std::fs::read(dir.join("trading_preferences.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&file).unwrap();
+    assert_eq!(saved[DUCKY.to_string()]["sort"], "Popular");
+    assert_eq!(
+        trading::load_menus(&dir).prefs_of(DUCKY).sort,
+        smp_market_menu::Sort::Demand
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

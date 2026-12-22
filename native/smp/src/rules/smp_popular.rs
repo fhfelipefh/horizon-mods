@@ -160,19 +160,22 @@ impl Checkpoint {
         } else {
             self.offset
         };
-        let floor = file.metadata()?.len().saturating_sub(limit);
+        // Entries logged while this runs wait for the next replay.
+        let end = file.metadata()?.len();
+        let floor = end.saturating_sub(limit);
         // A skip lands inside a line: the byte before tells, and it is dropped.
         let skip = floor > resume;
-        file.seek(SeekFrom::Start(if skip { floor - 1 } else { resume }))?;
-        let mut reader = BufReader::new(file);
+        let start = if skip { floor - 1 } else { resume };
+        file.seek(SeekFrom::Start(start))?;
+        let mut reader = BufReader::new(file.take(end.saturating_sub(start)));
+        let mut offset = start;
         if skip {
-            reader.read_until(b'\n', &mut Vec::new())?;
+            offset += reader.read_until(b'\n', &mut Vec::new())? as u64;
         }
         let mut latest = None;
         let mut pending: Option<Value> = None;
         let mut paid = false;
         let mut line = Vec::new();
-        let mut offset = reader.stream_position()?;
         loop {
             line.clear();
             let size = reader.read_until(b'\n', &mut line)?;
@@ -210,8 +213,9 @@ impl Checkpoint {
             self.completed(&previous, &Value::Null, paid);
         }
         let mut tail = vec![0; offset.min(64) as usize];
-        reader.seek(SeekFrom::Start(offset - tail.len() as u64))?;
-        reader.read_exact(&mut tail)?;
+        let mut file = reader.into_inner().into_inner();
+        file.seek(SeekFrom::Start(offset - tail.len() as u64))?;
+        file.read_exact(&mut tail)?;
         self.offset = offset;
         self.tail = tail;
         Ok(latest)
