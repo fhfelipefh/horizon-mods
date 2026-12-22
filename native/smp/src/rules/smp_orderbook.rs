@@ -1710,10 +1710,12 @@ impl Market {
         if remaining == 0 {
             return None;
         }
-        let net_unit = net_unit_price(unit_price, self.config.orders.tax_percent);
-        let offer_total = quoted
-            .total
-            .saturating_add(net_unit.saturating_mul(i64::from(remaining)));
+        // Tax rounds once per fill: the least the rest can pay is as one fill.
+        let resting = net_unit_price(
+            unit_price.saturating_mul(i64::from(remaining)),
+            self.config.orders.tax_percent,
+        );
+        let offer_total = quoted.total.saturating_add(resting);
         let gain = offer_total.saturating_sub(instant_total);
         if gain <= 0 {
             return None;
@@ -3048,6 +3050,15 @@ mod tests {
         assert_eq!(roomy.count, 5);
         assert_eq!(e.orders.waiting(1), 4); // only the earlier 4 overflow
         assert_eq!(out2.plain(), "Offer #2 cancelled. Returned 5 × Diamond.");
+    }
+
+    #[test]
+    fn quick_offer_estimate_takes_tax_once_from_the_whole_offer() {
+        let (mut m, e, _dir) = setup("quick-offer-tax");
+        m.config.orders.tax_percent = 3;
+        let q = m.quick_offer_quote(&e, 1, ITEM, 100, 0, Some(0)).unwrap();
+        // 24000c less 720c tax; taxed unit by unit it would read 23300c.
+        assert_eq!((q.unit_price, q.offer_total), (240, 23_280));
     }
 
     #[test]

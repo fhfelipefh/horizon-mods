@@ -296,6 +296,9 @@ pub struct Profile {
     pub favorites: BTreeSet<String>,
     pub loader_favorite_initialized: bool,
     pub sort: Sort,
+    /// Saved High Demand: older builds can't read that `sort` and would drop the whole file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub high_demand: bool,
     pub my_orders: OrderPreferences,
     pub auction_sort: usize,
 }
