@@ -76,6 +76,12 @@ impl Button {
             Self::Buy(q) => Self::Buy(market.buy_quote(e, me.uuid, &q.item, q.qty)),
             Self::Sell(item, n, _) => {
                 let qty = bag.count(item).min(*n);
+                if qty == 0 {
+                    return vec![Out::Error(format!(
+                        "You have no {} to sell.",
+                        crate::smp_market::title_name(item)
+                    ))];
+                }
                 let mut items = Counts::default();
                 items.give(item, qty);
                 let sale = market.sale_quote(e, me.uuid, &items, played, None);
