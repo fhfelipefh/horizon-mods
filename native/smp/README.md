@@ -679,6 +679,12 @@ server is the owners' decision.
   A container the recipe hands back (milk bucket, honey bottle) comes off the value, and a crafted
   item never pays more than its own sell price at the base price.
 
+### 0.39.4
+
+- `market.recipe_sell` from 0.39.3 is switched off: recipe-linked selling could create coins (rounding,
+  and recipes that share ingredients). A config that sets it gets an error at start and the market runs
+  as without it.
+
 ### 0.40.0
 
 - The `market.orders.min_order_coins` setting is gone: orders from 1 coin are taken. A config that
