@@ -1887,7 +1887,7 @@ fn a_saved_high_demand_sort_stays_readable_by_older_builds() {
     let saved: serde_json::Value = serde_json::from_slice(&file).unwrap();
     assert_eq!(saved[DUCKY.to_string()]["sort"], "Popular");
     assert_eq!(
-        trading::load_menus(&dir).prefs_of(DUCKY).sort,
+        trading::load_menus(&dir).profiles[&DUCKY].sort,
         smp_market_menu::Sort::Demand
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -4054,6 +4054,9 @@ fn a_rejected_sign_update_is_not_activity() {
 fn a_loader_placed_but_not_registered_comes_back_when_mined() {
     let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut smp = fixture();
+    let _sites = loaders::SITE_RESETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // Whatever refuses it here passed the check made before the placement.
     smp.loaders.config.enabled = false;
     let (dimension, pos) = ("minecraft:overworld", [71_000, 70, 71_000]);
