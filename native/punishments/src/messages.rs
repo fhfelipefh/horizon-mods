@@ -203,7 +203,8 @@ const DEFAULT_MESSAGES: &[(&str, &str)] = &[
     ("menu-offences", "&7Past offences: &f{count}"),
     ("menu-next", "&7Next: &c{step}"),
     ("menu-click", "&eClick to punish"),
-    ("menu-close", "&cClose"),
+    ("menu-previous-page", "&fPrevious page · {page}"),
+    ("menu-next-page", "&fNext page · {page}"),
     (
         "imported",
         "Imported {mutes} mute(s) and {bans} temporary ban(s) from before the mod.",

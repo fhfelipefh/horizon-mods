@@ -52,6 +52,7 @@ pub(super) fn usages(commands: &mut Vec<Usage>) {
         "team delhome <name:word>",
         "tc",
         "tc <message:text>",
+        "th [name:word]",
         "claim trust-team true",
         "claim trust-team false",
     ] {
@@ -70,7 +71,7 @@ pub(super) fn usages(commands: &mut Vec<Usage>) {
     }
 }
 
-/// A team command (`/team`, `/tc`, `/teamspy`, `/smpadmin team`, `/claim trust-team`) of `me`.
+/// A team command (`/team`, `/tc`, `/th`, `/teamspy`, `/smpadmin team`, `/claim trust-team`) of `me`.
 pub(super) fn command(
     game: &mut Game<'_>,
     smp: &mut Smp,

@@ -1914,6 +1914,10 @@ fn check_access(g: &Game<'_>, smp: &Smp, me: &Player, trades: bool) -> Result<()
     if !smp.market.config.enabled || !smp.market.config.orders.enabled {
         return Err("Orders are closed.".into());
     }
+    check_player(g, smp, me, trades)
+}
+
+fn check_player(g: &Game<'_>, smp: &Smp, me: &Player, trades: bool) -> Result<(), String> {
     if !trades || smp.in_trade(me.uuid) || !g.is_local_player(me.uuid) {
         return Err(
             "Use orders in survival or adventure after finishing your trade or transfer.".into(),
@@ -1943,10 +1947,13 @@ pub(super) fn command(
     trades: bool,
     line: &str,
 ) -> Result<Vec<Out>, String> {
-    if !smp.market.config.enabled || !smp.market.config.orders.enabled {
+    let words: Vec<_> = line.split_whitespace().collect();
+    // Items already in order mail stay claimable while orders are closed.
+    if words != ["order", "claim"]
+        && (!smp.market.config.enabled || !smp.market.config.orders.enabled)
+    {
         return Err("Orders are closed.".into());
     }
-    let words: Vec<_> = line.split_whitespace().collect();
     match words.as_slice() {
         ["orders"] | [_, "search", ..] | [_, "mine" | "mail"] => {
             check_access(g, smp, me, trades)?;
@@ -1973,7 +1980,7 @@ pub(super) fn command(
         | ["order", side @ ("buy" | "sell"), "help"] => return Ok(help(side, true)),
         _ => {}
     }
-    check_access(g, smp, me, trades)?;
+    check_player(g, smp, me, trades)?;
     let e = smp.economy.as_mut().map_err(|_| "Economy unavailable.")?;
     e.now = crate::now_ms();
     e.seen(me.uuid, &me.name);
