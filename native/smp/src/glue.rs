@@ -3565,18 +3565,17 @@ pub(crate) fn world_allows(
     }
 }
 
-/// An explosion is about to break `blocks`: claimed land is spared
-/// (`native_explosion_detonate`).
-pub(crate) fn explosion(dimension: &str, blocks: &mut Vec<[i32; 3]>) {
+/// Unknown claim state must never grant permission to destroy protected blocks.
+pub(crate) fn explosion(dimension: &str, tnt_owner: Option<u128>, blocks: &mut Vec<[i32; 3]>) {
     let Ok(state) = STATE.try_lock() else {
+        blocks.clear();
         return;
     };
-    if let Some(Ok(c)) = state
-        .as_ref()
-        .filter(|s| s.switches.on(Part::Claims))
-        .map(|s| &s.claims)
-    {
-        c.spare(dimension, blocks);
+    if let Some(smp) = state.as_ref().filter(|s| s.switches.on(Part::Claims)) {
+        match &smp.claims {
+            Ok(c) => c.spare(dimension, tnt_owner, blocks),
+            Err(_) => blocks.clear(),
+        }
     }
 }
 
