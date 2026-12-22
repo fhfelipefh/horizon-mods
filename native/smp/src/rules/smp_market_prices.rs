@@ -367,7 +367,7 @@ impl Book {
     /// `min_factor`, each side then against the mid by the spread. At a
     /// bound the price stops and the rest of the `n` go at it. The value
     /// and the log factor after.
-    fn fill_curve(
+    pub(crate) fn fill_curve(
         &self,
         config: &Dynamic,
         id: &str,
