@@ -5399,7 +5399,16 @@ fn market_inventory_clicked(
         return;
     }
     let now = crate::now_ms();
-    let prices = market_prices(game, smp, who, &smp_market_menu::Page::Search(0));
+    // An item that isn't traded needs no prices, and a traded one only its category's.
+    let category = smp.market.config.items.contains_key(&id).then(|| {
+        smp_market_menu::categories(&smp.shop_config, &smp.market.config, loaders::enabled(smp))
+            .iter()
+            .position(|c| c.2.iter().any(|i| *i == id))
+            .unwrap_or(0)
+    });
+    let prices = category.map_or_else(Default::default, |c| {
+        market_prices(game, smp, who, &smp_market_menu::Page::Category(c, 0))
+    });
     let Some(item_page) = smp.market_menus.page_of(
         &smp.shop_config,
         &smp.market,
