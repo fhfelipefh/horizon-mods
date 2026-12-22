@@ -1876,6 +1876,24 @@ fn restricted_claim_refuses_both_home_commands_and_cancels_warmups() {
 }
 
 #[test]
+fn a_saved_high_demand_sort_stays_readable_by_older_builds() {
+    let dir = audit_path().with_extension("demand-prefs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut menus = smp_market_menu::Menus::default();
+    menus.change_profile(DUCKY).sort = smp_market_menu::Sort::Demand;
+    trading::save_menus(&dir, &mut menus);
+    assert!(smp_store::flush_dir(&dir).is_empty());
+    let file = std::fs::read(dir.join("trading_preferences.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&file).unwrap();
+    assert_eq!(saved[DUCKY.to_string()]["sort"], "Popular");
+    assert_eq!(
+        trading::load_menus(&dir).profiles[&DUCKY].sort,
+        smp_market_menu::Sort::Demand
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn special_category_and_removable_loader_favorite_survive_market_reload() {
     use mod_api::__private::{ModPhase, PhaseOwner};
     mod_api::__private::initialize().unwrap();
@@ -1916,7 +1934,7 @@ fn special_category_and_removable_loader_favorite_survive_market_reload() {
     assert_eq!(host.name(21), "Special");
     assert_eq!(host.name(22), "Group 12");
     host.click(21);
-    assert_eq!(host.name(0), "Chunk Loader");
+    assert_eq!(host.name(0), "Chunk Loader ★");
     assert_eq!(host.name(53), " ");
     host.click(45);
     host.click(45);
@@ -1932,7 +1950,7 @@ fn special_category_and_removable_loader_favorite_survive_market_reload() {
     assert!(host.current().title.starts_with("Market"));
     assert_eq!(host.name(45), " ");
     host.click(8);
-    let loader = (0..2).find(|&i| host.name(i) == "Chunk Loader").unwrap();
+    let loader = (0..2).find(|&i| host.name(i) == "Chunk Loader ★").unwrap();
     host.right(loader);
     with_smp(|s| {
         trading::save_menus(&dir, &mut s.market_menus);
@@ -1944,6 +1962,7 @@ fn special_category_and_removable_loader_favorite_survive_market_reload() {
     host.click(52);
     host.click(21);
     assert!(host.current().title.starts_with("Special"));
+    assert_eq!(host.name(0), "Chunk Loader");
     assert!(host.lore(0).contains(&"Right-click to favorite".into()));
     host.click(8);
     assert_eq!(host.name(0), "Diamond ★");
@@ -2013,7 +2032,7 @@ fn loader_checkout_delivers_a_distinct_resellable_stack_once() {
     assert_eq!(host.chat.len(), messages);
     host.creative = false;
     host.command("market search chunk loader");
-    assert_eq!(host.name(0), "Chunk Loader");
+    assert_eq!(host.name(0), "Chunk Loader ★");
     host.click(0);
     let offer = host.window;
     let before = balance();
@@ -2118,6 +2137,18 @@ fn dump_bazaar_menus_snapshot() {
         ]
     );
     host.click(27);
+    with_smp(|s| s.market.config.orders.tax_percent = 0);
+    host.command("ah sell 20001 64");
+    assert_eq!(
+        host.lore(31),
+        [
+            "64 × Diamond @ 313c",
+            "If sold · 20,032 coins",
+            "Market · Manage in My Trades"
+        ]
+    );
+    host.click(27);
+    with_smp(|s| s.market.config.orders.tax_percent = 3);
     host.command("ah sell 20001 64");
     assert_eq!(host.name(27), " ");
     assert!(
@@ -3798,6 +3829,195 @@ fn dump_bazaar_menus_snapshot() {
     if let Ok(path) = std::env::var("SMP_MENU_DUMP_PATH") {
         std::fs::write(path, serde_json::to_vec_pretty(&dump).unwrap()).unwrap();
     }
+}
+
+#[test]
+fn clicking_an_inventory_item_in_market_opens_its_page_or_reports_in_chat() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut smp = fixture();
+    smp.claims = Claims::open(&audit_path().with_extension("claims"), Default::default());
+    smp.places =
+        smp_places::Places::open(&audit_path().with_extension("places"), Default::default());
+    let mut host = MenuHost::new(&smp);
+    let _ = loaders::ITEM.set(
+        host.item_key(&Identifier::parse("minecraft:lodestone").unwrap())
+            .unwrap(),
+    );
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+
+    host.inner.players.get_mut(DUCKY).unwrap().slots.clear();
+    host.give(0, DIAMOND, 5);
+    host.give(1, "minecraft:lodestone", 1);
+    with_smp(|s| {
+        let places = s.places.as_mut().unwrap();
+        for i in 0..36_000 {
+            places.played(DUCKY, i * 1000, i == 35_999);
+        }
+        places.played(DUCKY, 36_000_000, false);
+    });
+    host.command("chunkloader");
+    host.click(13);
+    let loader_inv_slot = host
+        .inner
+        .players
+        .get(DUCKY)
+        .unwrap()
+        .slots
+        .iter()
+        .find_map(|(&idx, stack)| loaders::marked(stack).then_some(idx as usize))
+        .expect("chunk loader should be delivered to inventory");
+    assert!(
+        loader_inv_slot < 9,
+        "expected hotbar slot, got {loader_inv_slot}"
+    );
+    host.chat.clear();
+
+    host.command("market");
+    let root_window = host.window;
+    let rows = usize::from(host.current().rows);
+    let hotbar_slot = |idx: usize| (rows * 9 + 27 + idx) as i32;
+
+    // Right-click, shift-click, and empty-slot clicks do nothing.
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(0),
+        1,
+        0,
+    );
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(0),
+        0,
+        1,
+    );
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(5),
+        0,
+        0,
+    );
+    assert_eq!(host.window, root_window);
+    assert!(host.chat.is_empty());
+
+    // Clicking an untraded item reports in chat without closing the Market window.
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(1),
+        0,
+        0,
+    );
+    assert_eq!(host.window, root_window);
+    assert!(host.chest.is_some());
+    assert!(
+        host.chat
+            .last()
+            .is_some_and(|line| line.plain().contains("The Market doesn't trade Lodestone.")),
+        "{:?}",
+        host.chat
+    );
+    host.chat.clear();
+
+    // Clicking a traded item jumps to its Market page, preserves the stack, and Back returns.
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        root_window,
+        hotbar_slot(0),
+        0,
+        0,
+    );
+    assert!(
+        host.current().title.starts_with("Market · Diamond"),
+        "{}",
+        host.current().title
+    );
+    assert_eq!(host.inventory(DIAMOND), 5);
+    let item_window = host.window;
+    // Clicking the same item again while already on its page is a no-op.
+    let item_hotbar_0 = (usize::from(host.current().rows) * 9 + 27) as i32;
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        item_window,
+        item_hotbar_0,
+        0,
+        0,
+    );
+    assert_eq!(host.window, item_window);
+
+    // Back returns to the Market list.
+    host.click(36);
+    assert!(
+        host.current().title.starts_with("Market"),
+        "{}",
+        host.current().title
+    );
+    assert!(!host.current().title.starts_with("Market · Diamond"));
+
+    // Clicking a marked Chunk Loader opens the Chunk Loader offer page and Back returns.
+    let list_window = host.window;
+    let loader_slot = (usize::from(host.current().rows) * 9 + 27 + loader_inv_slot) as i32;
+    menu_clicked(
+        &mut Game::new(&mut host),
+        DUCKY,
+        list_window,
+        loader_slot,
+        0,
+        0,
+    );
+    assert!(
+        host.current().title.starts_with("Chunk Loader"),
+        "{}",
+        host.current().title
+    );
+    host.click(18);
+    assert!(
+        host.current().title.starts_with("Market"),
+        "{}",
+        host.current().title
+    );
+}
+
+#[test]
+fn order_mail_stays_claimable_while_orders_are_closed() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut smp = fixture();
+    smp.claims = Claims::open(
+        &audit_path().with_extension("closed-claims"),
+        Default::default(),
+    );
+    smp.market.config.orders.enabled = false;
+    let mut host = MenuHost::new(&smp);
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+    let closed = |host: &MenuHost| {
+        host.chat
+            .iter()
+            .any(|line| line.plain().contains("Orders are closed."))
+    };
+    host.run("order claim");
+    assert!(!closed(&host));
+    host.run("order buy diamond 1 1");
+    assert!(closed(&host));
 }
 
 #[test]
