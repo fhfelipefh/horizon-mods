@@ -323,7 +323,7 @@ pub enum View {
 impl View {
     fn back(self) -> (&'static str, Option<Self>) {
         match self {
-            Self::Lobby => ("Back to Game", None),
+            Self::Lobby => ("", None),
             Self::RouletteNumbers => ("Back to Roulette", Some(Self::Roulette)),
             _ => ("Back to Casino", Some(Self::Lobby)),
         }
@@ -957,8 +957,9 @@ impl Casino {
                 self.bar(&mut cells, economy, seat, uuid, now);
             }
         }
-        let (label, _) = seat.view.back();
-        cells[BACK] = icon(smp_style::icons::NAV, label, Color::White);
+        if let (label, Some(_)) = seat.view.back() {
+            cells[BACK] = icon(smp_style::icons::NAV, label, Color::White);
+        }
         cells
     }
 
@@ -1080,8 +1081,7 @@ impl Casino {
             match slot {
                 BACK => {
                     let (_, Some(parent)) = view.back() else {
-                        self.leave(uuid, now);
-                        return vec![Fx::Close(uuid)];
+                        return Vec::new();
                     };
                     seat.view = parent;
                 }
@@ -1835,7 +1835,6 @@ pub(crate) mod tests {
         for (view, label) in [
             (View::RouletteNumbers, "Back to Roulette"),
             (View::Roulette, "Back to Casino"),
-            (View::Lobby, "Back to Game"),
         ] {
             let seat = &c.seats[&A];
             assert_eq!(seat.view, view);
@@ -1853,13 +1852,17 @@ pub(crate) mod tests {
                     .count(),
                 1
             );
-            let fx = c.click(&mut e, A, 45, false, 0);
-            if view == View::Lobby {
-                assert_eq!(fx, [Fx::Close(A)]);
-            }
+            c.click(&mut e, A, 45, false, 0);
         }
+        // The lobby has no button: its slot does nothing and Esc leaves.
+        assert!(
+            c.layout(&e, A, 0)[45]
+                .as_ref()
+                .is_none_or(|i| i.item != "minecraft:arrow")
+        );
+        assert!(c.click(&mut e, A, 45, false, 0).is_empty());
+        assert!(c.closed(A, 3, 0));
         assert!(!c.seats.contains_key(&A));
-        assert!(!c.closed(A, 3, 0));
         assert_eq!(e.held(A), 0);
         assert_eq!(e.balance(A), 10_000);
         std::fs::remove_dir_all(dir).ok();

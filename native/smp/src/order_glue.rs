@@ -1655,8 +1655,6 @@ pub(super) fn open(
     }
     if let Some(label) = &back {
         screen.put(footer, ui::back(g, label), Action::Back);
-    } else {
-        screen.put(footer, ui::back(g, "Game"), Action::Close);
     }
     if let Location::Draft(editor) = &location {
         // Only offer a shortcut to abandon a draft if Back goes one step.

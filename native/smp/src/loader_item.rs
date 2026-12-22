@@ -150,24 +150,54 @@ pub(super) fn placed(game: &mut Game<'_>, event: &mod_api::OnBlockPlacedByEvent<
     if !marked(event.stack) {
         return;
     }
-    let Some(p) = event.placer else {
-        return;
-    };
-    let Ok(unit) = placement(smp, p.uuid(), &site) else {
-        return;
-    };
+    let who = event.placer.map(|p| p.uuid());
+    if let Err(why) = register(smp, who, site.dimension, site.pos)
+        && let Some(who) = who
+    {
+        game.native_action_bar(
+            who,
+            Text::literal(format!("{why} Mine it to get your Chunk Loader back.")),
+        );
+    }
+}
+
+/// Registers the device just placed at `site`. A refusal here comes after the
+/// item was used, so the block is kept as a device: mining it gives it back.
+pub(in crate::glue) fn register(
+    smp: &mut Smp,
+    who: Option<u128>,
+    dimension: String,
+    pos: [i32; 3],
+) -> Result<(), String> {
+    let site = Site { dimension, pos };
+    let unit = who
+        .ok_or_else(|| "Chunk Loaders are placed by players.".to_string())
+        .and_then(|who| placement(smp, who, &site));
     let data = &mut smp.loaders.data;
-    let Some(id) = data.last_id.checked_add(1) else {
-        return;
-    };
+    let id = data.last_id.checked_add(1);
     BROKEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&site);
     SITES.lock().unwrap_or_else(|e| e.into_inner()).insert(site);
+    let unit = unit?;
+    let id = id.ok_or("Chunk Loader IDs exhausted.")?;
     data.last_id = id;
     data.units.insert(id, unit);
     smp.loaders.dirty = true;
+    Ok(())
+}
+
+/// Whether mining the block at `site` gives the device back.
+#[cfg(test)]
+pub(in crate::glue) fn returns_device(dimension: &str, pos: [i32; 3]) -> bool {
+    SITES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&Site {
+            dimension: dimension.into(),
+            pos,
+        })
 }
 
 pub(crate) fn drops(level: &dyn mod_api::LevelHost, event: &mut mod_api::BlockDropsEvent<'_>) {

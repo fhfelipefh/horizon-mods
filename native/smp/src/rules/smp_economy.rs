@@ -707,6 +707,11 @@ impl Economy {
     }
 
     /// Writes `economy.json` when it changed (end of a tick, world closing).
+    /// Changes when the popular counts may have.
+    pub fn popular_generation(&self) -> u64 {
+        self.popular.generation
+    }
+
     pub fn save(&mut self) -> Result<(), String> {
         self.audit.sync();
         self.popular.refresh(self.now);
