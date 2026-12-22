@@ -33,6 +33,23 @@ categories = ["adventure"]
 tags = ["port", "worldgen", "dimension"]
 
 [[versions]]
+version = "0.2.23"
+published = "2026-12-21"
+game = "26.3"
+file = "eternal_starlight.hmod"
+sha256 = "c6cc2789c91254c49971a1b5355296b27675c0c75014fd1c8ac95fce38de7c2a"
+changelog = """The jar's cooking recipes (42 carried): tools/carry_content.py cooking_recipes() filters to declared ids, converts 1.21.1 {"item": id} to 26.3 bare id, routes into registered pack; 42 carried recipe files (--check OK 414 files, 168,392 B); src/lib.rs 42-row unit table; e2e 42-probe furnace phase with preloaded 26.3 cooking NBT, tp_and_load, --offscreen launch and same-leg screenshot. 45 tests, 0 clippy warnings; hosted unit red 50734073428 (44 passed 1 failed EXIT:101), e2e harness reds 50738120461/50742862980/50755742570/50759792276, green 50769161682 SHOT_GATE=PASS frames=2 (read-open/deleted), default e2e PASS EXIT:0 (Starlight dimension registered, enterable, generates blocks; all 42 cooking probes green), inverted SELFTEST FAIL EXIT:1 (selftest, must fail). Package built twice byte-identical (249,739 B, sha256 c6cc2789c91254c49971a1b5355296b27675c0c75014fd1c8ac95fce38de7c2a), check/fits EXIT:0.
+"""
+
+[[versions]]
+version = "0.2.22"
+published = "2026-12-19"
+game = "26.3"
+file = "eternal_starlight.hmod"
+sha256 = "c4756997bfcdcb774579b22de6cb72024e8bc16d916d0a358a8b6106fbd5fa1a"
+changelog = """Carried blocks in the jars other vanilla block tags: carry_content.py carries seven vanilla tags filtered to carried blocks (dirt, sand, animals_spawnable_on, smelts_to_glass, mushroom_grow_block, mangrove_logs_can_grow_through, mangrove_roots_can_grow_through) with dirt also riding world pack; lib test exact members per tag in jar order every id declared; e2e tag-predicate phase sugar-cane vanilla control and mod block survives and grows grimstone pops, cactus survives twilight_sand pops on grimstone, huge-mushroom bone meal over #dirt changes true; 44 tests. In game carried tag predicate yes for carried member and no for grimstone; cane on minecraft:dirt vanilla and on eternal_starlight:nightfall_grass_block both minecraft:sugar_cane; sugar cane survived and grew height 2 on nightfall_grass_block; sugar cane on grimstone popped air; cactus survived on twilight_sand and popped on grimstone; bone meal over grimstone changed false no mushroom; default PASS + EXIT:0, inverted SELFTEST=1 EXIT:1. E2e red 50461428874 FAIL nightfall_grass_block no in #minecraft:dirt EXIT:1; unit red 50458540740 43 passed 1 failed vanilla tag dirt not carried EXIT:101; green 50484510311: 44 passed, clippy 0 warnings, package x2 byte-identical 228,843 B sha256 c4756997bfcdcb774579b22de6cb72024e8bc16d916d0a358a8b6106fbd5fa1a, check/fits EXIT:0."""
+
+[[versions]]
 version = "0.2.16"
 published = "2026-12-17"
 game = "26.3"

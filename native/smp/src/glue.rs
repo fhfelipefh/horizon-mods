@@ -20,7 +20,7 @@ use crate::{
     smp_claims::{self, Claims},
     smp_economy::{self, Economy, Out, Player},
     smp_games::{self, Games},
-    smp_ledger,
+    smp_guide, smp_ledger,
     smp_lottery::Lottery,
     smp_market::{self, Bag, Market},
     smp_market_chart, smp_market_menu, smp_market_prices,
@@ -113,6 +113,8 @@ pub struct Smp {
     /// The `/claim settings` menus open: the window of each player's.
     claim_menus: std::collections::HashMap<u128, i32>,
     loaders: loaders::Loaders,
+    /// The `/guide` menus open: each player's window and the topic they are reading (None: the home page).
+    guide_menus: std::collections::HashMap<u128, (i32, Option<usize>)>,
     order_menus: HashMap<u128, orders::View>,
     quotes: HashMap<u128, HashMap<usize, orders::Button>>,
     /// When `web/market.json` was last written (ms).
@@ -173,6 +175,8 @@ struct RegionQueue {
     market_refreshes: HashSet<u128>,
     /// Open `/sell` menus waiting to refresh their live payout preview in each player's owning region.
     sell_refreshes: HashSet<u128>,
+    /// Far players whose carried market chart maps need a refresh after a market minute.
+    chart_refreshes: HashSet<u128>,
     /// Incremented every market minute so each region refreshes carried chart maps once per minute.
     market_chart_epoch: u64,
     market_chart_now: i64,
@@ -209,7 +213,7 @@ impl RegionQueue {
             || !self.border_clears.is_empty()
             || !self.sell_returns.is_empty()
             || !self.trade_escrows.is_empty()
-            || self.market_chart_epoch > 0
+            || !self.chart_refreshes.is_empty()
     }
 }
 
@@ -328,6 +332,7 @@ fn open(dir: PathBuf, host: &dyn mod_api::Host) -> Smp {
     // 0.13's sidebar title, never edited: today's.
     let write = smp_board::migrate(&mut config.board) | write;
     let write = config.auction.migrate_duration() | write;
+    let write = config.chunk_loaders.migrate_defaults() | write;
     if write && let Err(e) = smp_store::write_json(&config_path, &config) {
         log::error!("[smp] {e}");
     }
@@ -412,7 +417,12 @@ fn open(dir: PathBuf, host: &dyn mod_api::Host) -> Smp {
         );
     }
     let shows = load_shows(&dir);
-    let loaders = loaders::Loaders::open(config.chunk_loaders, economy.as_mut().ok());
+    let mut loaders = loaders::Loaders::open(config.chunk_loaders, economy.as_mut().ok());
+    if loaders.config.enabled
+        && let Ok(places) = &places
+    {
+        loaders.reconcile_slots(|who| places.active_seconds(who));
+    }
     Smp {
         market_menus: trading::load_menus(&dir),
         dir,
@@ -426,6 +436,7 @@ fn open(dir: PathBuf, host: &dyn mod_api::Host) -> Smp {
         rtp_menus: Default::default(),
         claim_menus: Default::default(),
         loaders,
+        guide_menus: Default::default(),
         order_menus: Default::default(),
         quotes: Default::default(),
         market_web: 0,
@@ -778,6 +789,7 @@ pub fn commands(commands: &mut Vec<Usage>) {
         "tpdeny [player:player_name]",
         "tpdeny help",
         "rules",
+        "guide",
         "back",
         "rtp",
         "rtp help",
@@ -1245,7 +1257,7 @@ impl smp_auction::Hand for GameBag<'_, '_> {
     }
 }
 
-const COMMANDS: [&str; 19] = [
+const COMMANDS: [&str; 20] = [
     "chunkloader",
     "order",
     "orders",
@@ -1265,6 +1277,7 @@ const COMMANDS: [&str; 19] = [
     "lottery",
     "ah",
     "casino",
+    "guide",
 ];
 
 /// The world border of the Overworld, as the game has it now; None without a level (the default border, 60
@@ -1569,20 +1582,24 @@ fn process_region_work(
     }
 
     // 6. Refresh carried market chart maps for local players once per market minute.
-    let chart_info = {
+    let chart_pending: Option<(u64, i64, Vec<u128>)> = {
         let mut guard = state(smp_dir.to_path_buf(), &*game.h);
         let Some(smp) = guard.as_mut() else {
             return;
         };
-        (smp.region.market_chart_epoch, smp.region.market_chart_now)
+        if smp.region.chart_refreshes.is_empty() {
+            None
+        } else {
+            Some((
+                smp.region.market_chart_epoch,
+                smp.region.market_chart_now,
+                smp.region.chart_refreshes.iter().copied().collect(),
+            ))
+        }
     };
-    if chart_info.0 > 0 {
-        let local_players: Vec<u128> = game
-            .h
-            .players()
-            .server_players()
+    if let Some((chart_epoch, chart_now, candidates)) = chart_pending {
+        let local_players: Vec<u128> = candidates
             .into_iter()
-            .map(|p| p.uuid())
             .filter(|&u| game.is_local_in_level(u, level))
             .collect();
         let mut need_maps = Vec::new();
@@ -1590,8 +1607,9 @@ fn process_region_work(
             let mut guard = state(smp_dir.to_path_buf(), &*game.h);
             if let Some(smp) = guard.as_mut() {
                 for u in local_players {
-                    if smp.region.player_chart_epoch.get(&u) != Some(&chart_info.0) {
-                        smp.region.player_chart_epoch.insert(u, chart_info.0);
+                    smp.region.chart_refreshes.remove(&u);
+                    if smp.region.player_chart_epoch.get(&u) != Some(&chart_epoch) {
+                        smp.region.player_chart_epoch.insert(u, chart_epoch);
                         need_maps.push(u);
                     }
                 }
@@ -1627,7 +1645,7 @@ fn process_region_work(
                         };
                         let pic = cache
                             .entry((u, m))
-                            .or_insert_with(|| chart_picture(smp, u, &id, chart, chart_info.1));
+                            .or_insert_with(|| chart_picture(smp, u, &id, chart, chart_now));
                         out.push((u, m, pic.clone()));
                     }
                 }
@@ -2149,7 +2167,7 @@ fn heads() -> bool {
 /// The command words that do nothing in this world: a part an operator switched off (`/smp off`),
 /// or one `config.json` leaves off (gambling is off until the owner turns it on).
 pub(crate) fn disabled_words(host: &mut dyn mod_api::ServerHost) -> Vec<&'static str> {
-    const WORDS: [&str; 50] = [
+    const WORDS: [&str; 51] = [
         "chunkloader",
         "pc",
         "playtime",
@@ -2199,6 +2217,7 @@ pub(crate) fn disabled_words(host: &mut dyn mod_api::ServerHost) -> Vec<&'static
         "back",
         "team",
         "tc",
+        "th",
         "teamspy",
     ];
     let game = Game::new(host);
@@ -2226,7 +2245,7 @@ pub(crate) fn disabled_words(host: &mut dyn mod_api::ServerHost) -> Vec<&'static
                     "order" | "orders" => !market || !smp.market.config.orders.enabled,
                     "ah" => !auction,
                     "claim" | "unclaim" | "claims" | "trust" | "untrust" => !claims,
-                    "team" | "tc" | "teamspy" => {
+                    "team" | "tc" | "th" | "teamspy" => {
                         !smp.teams.as_ref().is_ok_and(|t| t.config.enabled)
                     }
                     _ => false,
@@ -2511,6 +2530,8 @@ pub(crate) fn perform(
                 "Claims are off: their file can't be read (see the server log).".into(),
             )],
         }
+    } else if word == "guide" {
+        open_guide(game, smp, &me)
     } else if matches!(word, "rtp" | "wild")
         && line.split_whitespace().nth(1).is_none()
         && smp
@@ -2752,7 +2773,12 @@ fn market_console(smp: &Smp, economy: &Economy, item: Option<&str>, now: i64) ->
         (true, true) => "to buy or sell",
         (true, false) => "to buy (the market doesn't buy it)",
         (false, true) => "to sell (the market doesn't sell it)",
-        (false, false) => unreachable!(),
+        // A sell-only item whose recipe link closed the sell side.
+        (false, false) => {
+            return vec![smp_style::info(format!(
+                "The market doesn't trade {name} right now."
+            ))];
+        }
     };
     if smp.market.config.dynamic.enabled {
         let mut sides = Vec::new();
@@ -3359,24 +3385,64 @@ pub(crate) fn guard(game: &mut Game<'_>, pos: [i32; 3], need: Need<'_>, canceled
         }
     }
 }
-/// A player hits the entity `entity` of type `kind` at `pos`: canceled between teammates (their team's pvp off),
-/// or when claims protect that type and the chunk is claimed by someone who doesn't trust
-/// them (`native_attack_entity`).
+/// Decide both policies against one snapshot. A concurrent state update must
+/// not turn a missed claim lookup into permission to damage another player.
+fn pvp_denial(
+    dimension: &str,
+    pos: [f64; 3],
+    attacker: u128,
+    victim: u128,
+) -> Option<&'static str> {
+    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let smp = state.as_ref()?;
+    if smp.switches.on(Part::Claims) {
+        let Ok(claims) = &smp.claims else {
+            return Some("Claim protection is unavailable.");
+        };
+        if claims.pvp_off(dimension, pos[0].floor() as i32, pos[2].floor() as i32) {
+            return Some("PvP is off on this land.");
+        }
+    }
+    if smp.switches.on(Part::Teams)
+        && let Ok(teams) = &smp.teams
+        && teams.config.enabled
+        && teams.friendly_fire_blocked(attacker, victim)
+    {
+        return Some("Your team's PvP is off: its owner turns it on with /team pvp on.");
+    }
+    None
+}
+
+/// Check each target at its own feet, including bystanders across a claim boundary.
 pub(crate) fn attack(
     game: &mut Game<'_>,
+    dimension: &str,
     kind: &str,
     entity: i32,
     pos: [f64; 3],
     canceled: &mut bool,
 ) {
-    if *canceled || !true {
+    if *canceled {
         return;
     }
     if kind == "minecraft:player" {
-        // No player hurts another on land whose owner turned PvP off, then a teammate is spared while their
-        // team's pvp is off.
-        crate::claims_glue::pvp(game, pos, canceled);
-        teams::friendly_fire(game, entity, canceled);
+        let players = game.h.players();
+        let Some(attacker) = players.acting_player() else {
+            *canceled = true;
+            return;
+        };
+        let Some(victim) = players
+            .server_players()
+            .into_iter()
+            .find(|p| p.entity().id() as i32 == entity)
+        else {
+            *canceled = true;
+            return;
+        };
+        if let Some(reason) = pvp_denial(dimension, pos, attacker.uuid(), victim.uuid()) {
+            *canceled = true;
+            game.native_action_bar(attacker.uuid(), Text::literal(reason).with_color(text::RED));
+        }
         return;
     }
     let protected = STATE
@@ -3890,6 +3956,10 @@ pub(crate) fn menu_clicked(
         claim_settings_clicked(game, smp, uuid, slot);
         return;
     }
+    if smp.guide_menus.get(&uuid).is_some_and(|m| m.0 == window) {
+        guide_clicked(game, smp, uuid, slot);
+        return;
+    }
     if smp.rtp_menus.get(&uuid) == Some(&window) {
         let area = match usize::try_from(slot) {
             Ok(RTP_BACK) => {
@@ -4238,6 +4308,10 @@ pub(crate) fn menu_closed(game: &mut Game<'_>, uuid: u128, window: i32) {
     }
     if sell::owns(smp, uuid, window) {
         sell::closed(game, smp, uuid);
+        return;
+    }
+    if smp.guide_menus.get(&uuid).is_some_and(|m| m.0 == window) {
+        smp.guide_menus.remove(&uuid);
         return;
     }
     if smp.rtp_menus.get(&uuid) == Some(&window) {
@@ -5397,6 +5471,116 @@ fn open_rtp(
     }
 }
 
+/// The `/guide` menu's items: the home page (`topic` None) or a topic's page.
+fn guide_items(game: &Game<'_>, topic: Option<usize>, rules: &[String]) -> Vec<Option<ItemStack>> {
+    // Tooltip lines are cut short at the spaces, so a long sentence stays narrow.
+    const WIDTH: usize = 28;
+    let lore = |lines: &[&str], color: &'static str| -> Vec<(String, &'static str)> {
+        lines
+            .iter()
+            .flat_map(|l| smp_guide::wrap(l, WIDTH))
+            .map(|l| (l, color))
+            .collect()
+    };
+    let mut items: Vec<Option<ItemStack>> = (0..smp_guide::SIZE)
+        .map(|_| Some(game.button("minecraft:gray_stained_glass_pane", " ", "gray")))
+        .collect();
+    match topic.and_then(|i| smp_guide::TOPICS.get(i)) {
+        None => {
+            items[smp_guide::HEAD] = Some(game.with_lore(
+                game.button("minecraft:enchanted_book", "SMP Guide", "gold"),
+                &lore(&["Click a topic to read its commands."], "gray"),
+            ));
+            for (cell, topic) in smp_guide::CELLS.iter().zip(&smp_guide::TOPICS) {
+                let mut lines = lore(topic.blurb, "gray");
+                if !lines.is_empty() {
+                    lines.push((String::new(), "gray"));
+                }
+                lines.push(("Click to read.".into(), "yellow"));
+                items[*cell] =
+                    Some(game.with_lore(game.button(topic.icon, topic.name, topic.color), &lines));
+            }
+        }
+        Some(topic) => {
+            items[smp_guide::HEAD] = Some(game.with_lore(
+                game.button(topic.icon, topic.name, topic.color),
+                &lore(topic.blurb, "gray"),
+            ));
+            // The rules page opens with the server's own rules, a line each.
+            let mut entries: Vec<(String, String, Vec<(String, &str)>)> = Vec::new();
+            if topic.name == smp_guide::RULES_TOPIC {
+                for (i, rule) in rules.iter().enumerate() {
+                    entries.push((
+                        "minecraft:paper".into(),
+                        format!("Rule {}", i + 1),
+                        lore(&[rule], "gray"),
+                    ));
+                }
+            }
+            for entry in topic.entries {
+                entries.push((
+                    entry.icon.into(),
+                    entry.usage.into(),
+                    lore(entry.lore, "gray"),
+                ));
+            }
+            for (cell, (icon, name, lines)) in smp_guide::CELLS.iter().zip(&entries) {
+                let color = if name.starts_with("Rule ") {
+                    "gold"
+                } else {
+                    "yellow"
+                };
+                items[*cell] = Some(game.with_lore(game.button(icon, name, color), lines));
+            }
+            items[smp_guide::BACK] = Some(game.with_lore(
+                game.button("minecraft:arrow", "Back to the guide", "green"),
+                &[],
+            ));
+        }
+    }
+    items
+}
+
+/// The server's rules (`places.rules` in config.json), for the guide's rules page.
+fn guide_rules(smp: &Smp) -> Vec<String> {
+    smp.places
+        .as_ref()
+        .map(|p| p.config.rules.clone())
+        .unwrap_or_default()
+}
+
+/// `/guide`: the chest menu that explains the SMP.
+fn open_guide(game: &mut Game<'_>, smp: &mut Smp, me: &Player) -> Vec<Out> {
+    let items = guide_items(game, None, &guide_rules(smp));
+    match game.native_open_menu(me.uuid, smp_guide::ROWS, Text::literal("SMP Guide"), items) {
+        Some(w) => {
+            smp.guide_menus.insert(me.uuid, (w, None));
+            Vec::new()
+        }
+        None => vec![Out::Error("The menu couldn't open.".into())],
+    }
+}
+
+/// A click in the `/guide` menu: a topic opens its page, the arrow goes back home. Nothing else does anything.
+fn guide_clicked(game: &mut Game<'_>, smp: &mut Smp, uuid: u128, slot: i32) {
+    let Some(&(window, page)) = smp.guide_menus.get(&uuid) else {
+        return;
+    };
+    let Ok(slot) = usize::try_from(slot) else {
+        return;
+    };
+    let next = match page {
+        None => smp_guide::topic_at(slot).map(Some),
+        Some(_) => (slot == smp_guide::BACK).then_some(None),
+    };
+    let Some(next) = next else {
+        return;
+    };
+    smp.guide_menus.insert(uuid, (window, next));
+    let items = guide_items(game, next, &guide_rules(smp));
+    game.native_set_menu_items(uuid, items);
+}
+
 /// The `/claim settings` menu's items: every toggle of `owner` as it stands.
 fn claim_settings_items(game: &Game<'_>, claims: &Claims, owner: u128) -> Vec<Option<ItemStack>> {
     let mut items: Vec<Option<ItemStack>> = (0..smp_claim_settings::SIZE)
@@ -5611,6 +5795,7 @@ fn market_minute(game: &mut Game<'_>, smp: &mut Smp, players: &[NativeServerPlay
     }
     smp.region.market_chart_epoch = smp.region.market_chart_epoch.wrapping_add(1).max(1);
     smp.region.market_chart_now = now;
+    smp.region.chart_refreshes.clear();
     let chart_epoch = smp.region.market_chart_epoch;
     // Charts carried by local players (single-threaded servers / players on global host);
     // far players' carried charts refresh in their owning region's `level_tick_post`.
@@ -5618,6 +5803,7 @@ fn market_minute(game: &mut Game<'_>, smp: &mut Smp, players: &[NativeServerPlay
         let mut pictures = HashMap::new();
         for p in players {
             if !game.is_local_player(p.uuid) {
+                smp.region.chart_refreshes.insert(p.uuid);
                 continue;
             }
             smp.region.player_chart_epoch.insert(p.uuid, chart_epoch);
@@ -6855,6 +7041,9 @@ pub(crate) fn tick(game: &mut Game<'_>) {
             .retain(|u| online_set.contains(u));
         smp.region.sell_refreshes.retain(|u| online_set.contains(u));
         smp.region
+            .chart_refreshes
+            .retain(|u| online_set.contains(u));
+        smp.region
             .casino_menus
             .retain(|u, _| online_set.contains(u));
         smp.region.borders.retain(|u, _| online_set.contains(u));
@@ -7974,5 +8163,27 @@ mod console_tests {
 
         closed();
         let _ = std::fs::remove_dir_all(&world);
+    }
+
+    #[test]
+    fn region_queue_clears_busy_once_chart_refreshes_drain() {
+        let mut queue = RegionQueue {
+            market_chart_epoch: 3,
+            market_chart_now: 60_000,
+            ..Default::default()
+        };
+        assert!(
+            !queue.has_pending_work(false),
+            "nonzero market_chart_epoch alone must not keep region work permanently busy"
+        );
+
+        queue.chart_refreshes.insert(42);
+        assert!(queue.has_pending_work(false));
+
+        queue.chart_refreshes.remove(&42);
+        assert!(
+            !queue.has_pending_work(false),
+            "queue returns to idle once queued far players are drained"
+        );
     }
 }

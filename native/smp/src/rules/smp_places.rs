@@ -287,6 +287,9 @@ pub const COMMANDS: [&str; 19] = [
     "delwarp", "tpa", "tpahere", "tpaccept", "tpdeny", "rules", "back", "playtime", "rtp", "wild",
 ];
 
+/// How long (ms) the second `/spawn` that confirms the first stays valid.
+const SPAWN_CONFIRM_MS: i64 = 15_000;
+
 pub struct Places {
     pub config: Config,
     path: PathBuf,
@@ -310,6 +313,8 @@ pub struct Places {
     back: HashMap<u128, (Place, bool)>,
     /// The players seen dead (health 0) and not respawned yet.
     dead: HashSet<u128>,
+    /// Players who ran `/spawn` once and must run it again within `SPAWN_CONFIRM_MS`: when they asked (ms).
+    spawn_asked: HashMap<u128, i64>,
     /// Chunks an `/rtp` landed in, held loaded until then (ms): the
     /// player's own view takes over.
     release: Vec<((i32, i32), i64)>,
@@ -461,6 +466,7 @@ impl Places {
             last: HashMap::new(),
             back: HashMap::new(),
             dead: Default::default(),
+            spawn_asked: HashMap::new(),
             release: Vec::new(),
             held: BTreeSet::new(),
             rng: {
@@ -1281,7 +1287,25 @@ impl Places {
             ("rtp" | "wild", [] | ["spread"]) => self.rtp(body, now, RtpArea::Spread),
             ("rtp" | "wild", ["near"]) => self.rtp(body, now, RtpArea::Near),
             ("spawn", []) => match self.data.spawn.clone() {
-                Some(p) => self.start(body, To::Spawn(p), now),
+                Some(p) => {
+                    let confirmed = self
+                        .spawn_asked
+                        .remove(&me.uuid)
+                        .is_some_and(|at| now - at < SPAWN_CONFIRM_MS);
+                    if !confirmed {
+                        self.spawn_asked.insert(me.uuid, now);
+                        return Some(vec![
+                            smp_style::warn(
+                                "Spawn is a free for all zone, griefing rules do not apply in unclaimed land.",
+                            ),
+                            Out::Click(
+                                "Click here, or run /spawn again within 15 seconds, to go.".into(),
+                                "/spawn".into(),
+                            ),
+                        ]);
+                    }
+                    self.start(body, To::Spawn(p), now)
+                }
                 None => vec![Out::Error(
                     "No spawn yet: an operator sets it with /setspawn.".into(),
                 )],
@@ -2093,6 +2117,8 @@ mod tests {
         );
         p.command(&player(A, 0), &[body(A, 50.0)], 0, "spawn")
             .unwrap();
+        p.command(&player(A, 0), &[body(A, 50.0)], 0, "spawn")
+            .unwrap();
         let (_, go) = p.tick(&[body(A, 50.0)], 3_000);
         assert_eq!(
             (go[0].to.x, go[0].done.as_str()),
@@ -2105,6 +2131,27 @@ mod tests {
     }
 
     #[test]
+    fn spawn_warns_and_needs_a_second_command_within_the_window() {
+        let d = dir();
+        let mut p = Places::open(&d, Config::default()).unwrap();
+        let far = [body(A, 50.0)];
+        p.command(&player(A, 3), &[body(A, 7.0)], 0, "setspawn")
+            .unwrap();
+        let out = p.command(&player(A, 0), &far, 0, "spawn").unwrap();
+        assert!(format!("{out:?}").contains("Spawn is a free for all zone"));
+        assert!(
+            p.tick(&far, 3_000).1.is_empty(),
+            "the first /spawn goes nowhere"
+        );
+        // Too late: the confirmation lapsed, so this asks again.
+        p.command(&player(A, 0), &far, 20_000, "spawn").unwrap();
+        assert!(p.tick(&far, 23_000).1.is_empty());
+        p.command(&player(A, 0), &far, 21_000, "spawn").unwrap();
+        assert_eq!(p.tick(&far, 24_000).1.len(), 1);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
     fn only_the_spawn_is_spread_over_a_safe_spot() {
         let d = dir();
         let mut p = Places::open(&d, Config::default()).unwrap();
@@ -2113,6 +2160,7 @@ mod tests {
         p.command(&player(A, 3), &here, 0, "setwarp shop").unwrap();
         p.command(&player(A, 3), &here, 0, "sethome").unwrap();
         let far = [body(A, 50.0)];
+        p.command(&player(A, 0), &far, 0, "spawn").unwrap();
         p.command(&player(A, 0), &far, 0, "spawn").unwrap();
         let (_, go) = p.tick(&far, 3_000);
         assert_eq!(go[0].to, place(7.0));
@@ -2140,6 +2188,7 @@ mod tests {
         let mut p = Places::open(&d, config).unwrap();
         let here = [body(A, 7.0)];
         p.command(&player(A, 3), &here, 0, "setspawn").unwrap();
+        p.command(&player(A, 0), &here, 0, "spawn").unwrap();
         p.command(&player(A, 0), &here, 0, "spawn").unwrap();
         let (_, go) = p.tick(&here, 3_000);
         assert_eq!(go[0].spread_line(), None);

@@ -1081,6 +1081,7 @@ mod tests {
                 rtp_menus: Default::default(),
                 claim_menus: Default::default(),
                 loaders: Default::default(),
+                guide_menus: Default::default(),
                 order_menus: Default::default(),
                 quotes: Default::default(),
                 market_web: 0,

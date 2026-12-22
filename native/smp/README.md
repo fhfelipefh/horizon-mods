@@ -43,13 +43,14 @@ header and footer).
 | `/casino`, `/casino roulette\|slots\|crash\|blackjack` | the casino's lobby menu, or a game's table (needs `gambling.enabled` and `casino.enabled`) |
 | `/casino help`, `/casino top`, `/casino stats` | every game's odds and house edge and the limits; today's biggest wins; what you bet, won and may still lose today |
 | `/coinflip accept <player>`, `/coinflip cancel`, `/coinflip list` | takes an offer (a fair coin decides, the winner gets both stakes), withdraws yours, lists those waiting that you may see: yours, those open to anyone and those named for you |
-| `/spawn` | to a safe spot within `places.spawn_radius` of the server's spawn; `/setspawn` (`smp.setspawn`) sets it where you stand |
+| `/spawn` | warns that spawn is a free for all zone (griefing rules do not apply in unclaimed land); run `/spawn` a second time within 15 seconds to confirm, then to a safe spot within `places.spawn_radius` of the server's spawn; `/setspawn` (`smp.setspawn`) sets it where you stand |
 | `/home [name]`, `/sethome [name]`, `/delhome [name]`, `/homes` | your homes (`home` when unnamed): go, set or move one where you stand, delete, list (a line each: click one to go there) |
 | `/warp <name>`, `/warps` | to a warp, the list; `/setwarp <name>`, `/delwarp <name>` for `smp.warp.manage` |
 | `/tpa <player>`, `/tpaccept [player]`, `/tpdeny [player]` | asks to go to a player (60 s to answer); answers a request |
 | `/tpahere <player>` | asks a player to come to you (60 s to answer, `/tpaccept` or `/tpdeny` as for `/tpa`) |
 | `/rtp [near\|spread]`, `/wild` | opens a menu: near the spawn (within 500 blocks) or spread out (500 to 10,000 blocks, the default). `/rtp near` and `/rtp spread` skip the menu. Random safe spot, in the Overworld only; once every 10 seconds |
 | `/rules` | the server's rules |
+| `/guide` | a chest menu that explains the SMP: a home page of topics (economy, market, auction house, land claims, homes, teleporting, teams, trading, chat, rules and reports, getting started); the rules page lists the server's own rules, one item each. Click a topic for a page with one item per command; the arrow goes back. Read-only: a click moves nothing |
 | `/back` | back to where you died, or where your last teleport took you from (warmup and cooldown as any teleport) |
 | `/playtime [player]` | how long you (or a player who is on) have played here |
 | `/claim`, `/claim info`, `/unclaim` | claims the chunk you stand in (all its height), says whose it is, frees it (`smp.claims.override`: anyone's) |
@@ -66,9 +67,9 @@ header and footer).
 | `/team invite <player>`, `/team accept [team]`, `/team deny [team]` | the owner asks a player on (60 s, a clickable chat line like `/tpa`); the invitee answers |
 | `/team leave`, `/team kick <player>`, `/team transfer <player>`, `/team disband` | leave (the owner can't until they transfer or disband); the owner removes a member (offline ones too), hands the team over, or removes it with its homes and claim trust (asks to confirm within 15 s) |
 | `/team info [team]`, `/team list [page]` | the owner and members of a team; every team, the biggest first, 10 a page |
-| `/team pvp on\|off` | owner: whether teammates' melee hits hurt each other (off by default); applies at once, the team is told |
+| `/team pvp on\|off` | owner: whether teammates' melee, arrow and trident hits hurt each other (off by default); applies at once, the team is told |
 | `/team chat <message>`, `/tc`, `/tc <message>` | one message to your team; `/tc` switches your chat between your team and everyone |
-| `/team home [name]`, `/team homes`, `/team sethome <name>`, `/team delhome <name>` | the team's homes: go (warmup, cooldown and `/back` as `/home`), list (click one, "used of cap"), set one where you stand (any member), delete one (the owner any; a member those they set) |
+| `/team home [name]` (`/th [name]`), `/team homes`, `/team sethome <name>`, `/team delhome <name>` | the team's homes: go (warmup, cooldown and `/back` as `/home`), list (click one, "used of cap"), set one where you stand (any member), delete one (the owner any; a member those they set) |
 | `/teamspy` | `smp.teams.spy`: turns on or off reading every team's chat, shown `[TeamSpy] <team> name: message` (remembered) |
 | `/smpadmin team <name> [transfer <player>\|disband]` | `smp.admin.teams`: shows a team, hands it to a member or disbands it, for when its owner is gone for good |
 | `/nick <name>`, `/nick off`, `/nick` | holders of `smp.nick.bypass` (with `ops_only`, the default): another name for you in chat and the Tab list, shown as `~name` (hovering it gives your real one); `/nick off` (anyone with a nickname) takes it off; `/nick` alone says how |
@@ -293,8 +294,11 @@ stopped first; a chunk an operator forced already is used and left forced. `/bac
 
 **Random start.** A player who joins for the first time, with no spawn point (bed, respawn anchor or command), starts at a random spot on `/rtp`'s ring, at once: no warmup, no cooldown, and moving doesn't call it off. The game's join hook (`player_spawn_location`) asks the terrain generator for dry land on the ring and places the player there, so they never appear at the world spawn and no teleport follows; once that chunk is loaded it is checked (trees, lava and cacti come with the decoration), and a spoiled spot is replaced by a regular `/rtp` search. Where the game cannot tell the terrain, the player is placed at the world spawn and sent when the land has loaded. Every death after that sends a player without a spawn point the SMP has seen set to a random spot, including veterans: a bed set before this feature isn't known to it, so it is overridden until the player sleeps in a bed again (or sets an anchor). Players with one it has seen are left where vanilla puts them. A random start happens only in the Overworld. It is not a teleport of the player's own: it leaves `/back` where it was (after a death, the place they died, which the SMP notes as the death happens, even when they respawn before its next look) and starts no teleport cooldown. A newcomer's first start starts no `/rtp` cooldown either; a respawn's does, so dying over and over is no free `/rtp`.
 
-**Chunk loaders.** Buy a reusable Chunk Loader in Market → Special for 1,000 coins
-by default. Place it in a chunk you own or are trusted on. Right-click it
+**Chunk loaders.** Buy a reusable Chunk Loader in Market → Special for 500 coins
+by default. Place it in a chunk you own or are trusted on. It covers the centered
+3×3 area (48×48 blocks). Unclaimed neighbors are allowed. Every claimed neighbor
+requires ownership or trust. Losing access anywhere in the area stops the loader
+and refunds the remaining deposit. Right-click it
 with an empty hand and click the gold ingot to pay for two hours and start the loader.
 Each further click adds up to two hours. The last click only buys the space left.
 Use `/chunkloader` to pause, resume or withdraw the deposit. The landowner can also pause or withdraw.
@@ -302,16 +306,21 @@ Withdrawing, breaking the loader, removing trust or changing owners refunds unus
 Mining with a pickaxe drops the reusable Chunk Loader.
 
 In `config.json`, `chunk_loaders.enabled` enables loaders alongside claims and the economy.
-`coins_per_hour` defaults to 1000 and `capacity_hours` to 12. Charges round up to whole coins
+`coins_per_hour` defaults to 250 and `capacity_hours` to 12. Charges round up to whole coins
 and refunds round down from the exact remaining seconds. Deposits stay in the economy's
 `chunk_loaders` pool until spent or refunded. Each entry in `chunk_loaders.slot_hours`
-unlocks a personal slot after that many non-AFK hours. The menu shows the time to the next slot.
+unlocks a personal slot after that many non-AFK hours (10, 50, 150 and 300 by default).
+The menu shows the time to the next slot. On upgrade, the original combined price and
+slot defaults migrate automatically. Deposits keep their coin value, with excess over
+the time cap refunded. When a lower slot limit applies at startup, the earliest placed
+funded loaders keep their slots and the others refund their deposits.
 Each funded loader uses one of the payer's slots, including while paused or ready.
 Claims also use non-AFK hours. Existing chunks stay protected when an owner exceeds their
 allowance. They can claim again when their allowance exceeds the number they hold.
 `label_range` defaults to 16 blocks (0 hides labels).
-A loader marked **Ready** keeps its prepaid time while another source already simulates the chunk.
-While **In use** it spends one second for each 20 verified server ticks. Natural mob spawning needs a player.
+A loader marked **Ready** keeps its prepaid time while other sources already simulate all nine chunks.
+Overlapping loaders share coverage in placement order.
+While **In use** it spends one second per 20 server ticks with the whole area verified. Natural mob spawning needs a player.
 
 **Claim settings.** `/claim settings` opens a chest menu of 20 toggles, one set for all of an owner's chunks, saved in
 `claims.json`. They apply to visitors only; the owner, players they trust, their team (`/claim trust-team`) and holders of
@@ -332,7 +341,7 @@ in the lists never opens land to visitors.
   frames stay spared), projectiles from outside hitting its blocks (a shot at an animal, frame or vehicle follows that
   toggle instead), pistons pushing blocks in from outside (blocks leaving the claim or broken by a piston stay refused), and mobs that grief (creepers, endermen, ghasts, withers and the
   like) breaking, taking or placing blocks near it.
-- *PvP* (**on** by default): off, melee hits between players are blocked where the victim stands in the claim, the owner included.
+- *PvP* (**on** by default): off, melee hits, sweeps, spear strikes, mace shockwaves, arrows and thrown tridents are blocked where each victim stands, the owner included.
 
 Pressure plates and tripwires stepped on by a visitor can't be told apart from anyone's by the mod API (its step hooks
 fire for mod blocks only), so the redstone toggle covers clicking them, not stepping on them, which stays open as before.
@@ -381,8 +390,7 @@ needs `places` on, like `/home`.
 to every member of their team, as if they were each `/trust`ed: a second lookup beside `/trust`, rebuilt whenever
 someone joins, leaves, is kicked, flips the switch or a team disbands. The switch is the owner's in that team only:
 leaving it, being kicked or a disband turns it off, so a later team is trusted only when they turn it on again. `/claims map` shows `+` for teammates.
-*Friendly fire.* While a team's pvp is off a player's melee hit on a teammate is cancelled; arrows, potions and the
-like still hurt. `/team pvp on|off` applies on the next hit. *Team chat.* Goes to the members and to staff with
+*Friendly fire.* While a team's PvP is off, teammates are protected from melee hits, sweeps, spear strikes, mace shockwaves, arrows and thrown tridents. `/team pvp on|off` applies on the next hit. *Team chat.* Goes to the members and to staff with
 `/teamspy` on (`[TeamSpy] <team> name: message`), is written to the server log, and passes the server's word list
 (`[chat_filter]`) like any chat: a line it holds back is not delivered, and its sender is told. A muted player can't
 use it: the punishments mod refuses `/tc` and `/team chat` by default (add `tc` and `team chat` to `muted-commands` in
@@ -626,7 +634,7 @@ server is the owners' decision.
   homes, sethome, delhome), `/tc`, `/teamspy`, `/smpadmin team`, and `/claim trust-team true|false` (see Teams above).
   New permission nodes `smp.teams.spy` and `smp.admin.teams`, new switch part `teams`, new file `teams.json`, new
   `config.json` section `teams`. `/team` replaces vanilla's scoreboard `/team` on the server (the SMP claims the
-  command root) while teams are on. No mod API change.
+  command root) while teams are on, and vanilla's `/teammsg` and `/tm` are removed with it (`/tc` is the team message). No mod API change.
 
 ### 0.38.21
 
@@ -635,18 +643,32 @@ server is the owners' decision.
   cannot break, ignite, or place blocks inside claimed chunks while villager/allay/piglin/sheep/snow-golem farms keep
   vanilla behavior. No mod API change.
 
+### 0.38.23
+
+- Claims: `/claims` and `/smpadmin claims <player>` now list one line per area (`x 0 to 31, z 0 to 15 (2 chunks)`)
+  under a heading per dimension (`Overworld:`, `The Nether:`), so each fits on a chat line instead of wrapping. No
+  mod API change.
+
 ### 0.39.0
 
 - Claims: `/claim settings`, a chest menu of 20 per-owner toggles (13 for what visitors may do, 6 for what the world may
   bring in, and PvP) stored in `claims.json` under `settings`. Defaults are today's behaviour, so existing files and
   worlds change nothing until an owner flips a toggle. Block, item and entity categories are matched by id; anything
   uncategorized stays protected. Pressure plate and tripwire stepping is not enforceable (no mod API hook for vanilla
-  blocks) and arrow or other projectile damage to players is not covered by the PvP toggle. Only water and lava buckets
+  blocks) and area effects such as splash potions and explosions can still hurt players. Only water and lava buckets
   in a dispenser count as fluids. Going back to 0.38 or older keeps claims and trust but drops `settings` on that
   release's next claim save, so every owner is back on the defaults. No mod API change.
 
-### 0.38.22
+### 0.39.1
 
-- Claims: `/claims` and `/smpadmin claims <player>` now list one line per area (`x 0 to 31, z 0 to 15 (2 chunks)`)
-  under a heading per dimension (`Overworld:`, `The Nether:`), so each fits on a chat line instead of wrapping. No
-  mod API change.
+- SMP commands now offer clickable help and typed suggestions. Cancelling a sell order returns items to inventory
+  first. Use `/order claim` for overflow, even while orders are closed.
+- The sell box flags stale quotes and keeps the original payout protection until you change its contents.
+  Order routing accounts for seller tax on the fill, and failed settlements roll back partial audit writes.
+
+### 0.39.2
+
+- Set `market.recipe_sell` to `true` to link NPC payouts for crafted items to their ingredients.
+  Reversible storage conversions retain full value. Other recipes use `market.recipe_salvage_percent`
+  (default 85, range 1–100). The feature defaults to off.
+- New `/guide`: a chest menu that explains every part of the SMP, topic by topic, with each command and what it does. No mod API change.
