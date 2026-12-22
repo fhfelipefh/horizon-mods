@@ -113,6 +113,7 @@ fn fixture() -> Smp {
         market_menus: Default::default(),
         rtp_menus: Default::default(),
         claim_menus: Default::default(),
+        loaders: Default::default(),
         order_menus: Default::default(),
         quotes: Default::default(),
         market_web: 0,
@@ -149,6 +150,7 @@ struct MenuHost {
     chat: Vec<Text>,
     maps: Vec<Vec<u8>>,
     admin: bool,
+    creative: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -223,7 +225,11 @@ impl PlayersBackend for MenuHost {
         Identifier::parse("minecraft:overworld").ok()
     }
     fn player_game_mode(&self, _: PlayerRef) -> Option<mod_api::GameMode> {
-        Some(mod_api::GameMode::Survival)
+        Some(if self.creative {
+            mod_api::GameMode::Creative
+        } else {
+            mod_api::GameMode::Survival
+        })
     }
     fn player_name(&self, player: PlayerRef) -> Option<String> {
         self.inner.player_name(player)
@@ -272,6 +278,13 @@ impl PlayersBackendMut for MenuHost {
     fn player_send_map(&mut self, _: PlayerRef, _: i32, colors: &[u8]) -> bool {
         self.maps.push(colors.to_vec());
         true
+    }
+    fn player_action_bar(
+        &mut self,
+        player: PlayerRef,
+        text: Text,
+    ) -> Result<bool, mod_api::TextFormError> {
+        self.inner.player_action_bar(player, text)
     }
     fn player_tell(
         &mut self,
@@ -432,6 +445,10 @@ impl MenuHost {
             "clock",
             "comparator",
             "bedrock",
+            "lodestone",
+            "end_crystal",
+            "lime_stained_glass",
+            "gray_stained_glass",
             "redstone_block",
             "crafting_table",
             "gold_nugget",
@@ -903,7 +920,7 @@ fn afk_kicks_only_the_sampled_session_and_allows_staff_to_rejoin() {
         &mut out,
     );
     assert!(matches!(
-        &out[..], [Out::Tell(id, line)] if *id == uuid
+        &out[..], [Out::Tell(id, line)] if *id == uuid && line.contains("/chunkloader")
     ));
     for (entity, staff) in [(8, false), (9, true), (9, false)] {
         host.admin = false;
@@ -915,7 +932,7 @@ fn afk_kicks_only_the_sampled_session_and_allows_staff_to_rejoin() {
     }
     assert!(matches!(
         &host.chat[0].content,
-        mod_api::text::TextContent::Literal(line) if line.contains("5m")
+        mod_api::text::TextContent::Literal(line) if line.contains("5m") && line.contains("/chunkloader")
     ));
     let _restore = RestoreState {
         previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
@@ -937,10 +954,17 @@ fn afk_kicks_only_the_sampled_session_and_allows_staff_to_rejoin() {
         } else {
             assert!(matches!(
                 reason.unwrap().content,
-                mod_api::text::TextContent::Literal(line) if line.contains("AFK")
+                mod_api::text::TextContent::Literal(line) if line.contains("/chunkloader")
             ));
         }
     }
+    host.admin = false;
+    with_smp(|s| s.claims = Err("unavailable".into()));
+    assert!(
+        !afk::login_denial(&mut host, uuid)
+            .unwrap()
+            .contains("/chunkloader")
+    );
     assert!(smp_store::flush_dir(&dir).is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1634,6 +1658,165 @@ fn check_auction_controls(host: &mut MenuHost) {
     host.click(45);
     assert_eq!(auction_page(), original);
     host.reset();
+}
+
+#[test]
+fn special_category_and_removable_loader_favorite_survive_market_reload() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut smp = fixture();
+    smp.claims = Claims::open(&audit_path().with_extension("claims"), Default::default());
+    smp.shop_config.categories = (0..18)
+        .map(|i| smp_shop::Category {
+            name: format!("Group {i}"),
+            icon: DIAMOND.into(),
+            items: smp.market.config.items.keys().cloned().collect(),
+        })
+        .collect();
+    let dir = audit_path().with_extension("loader-prefs");
+    let old = serde_json::json!({ DUCKY.to_string(): {
+        "favorites": [DIAMOND],
+        "filter": "Selling",
+        "market_category": "Special"
+    } });
+    smp_store::save_json(&dir.join("trading_preferences.json"), &old).unwrap();
+    smp.market_menus = trading::load_menus(&dir);
+    let mut host = MenuHost::new(&smp);
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+    host.command("market");
+    assert!(host.current().title.starts_with("Market"));
+    host.click(53);
+    for _ in 0..3 {
+        host.click(11);
+    }
+    host.click(27);
+    assert!(host.current().title.starts_with("Players Selling"));
+    host.click(52);
+    assert_eq!(host.name(20), "Group 5");
+    assert_eq!(host.name(21), "Special");
+    assert_eq!(host.name(22), "Group 12");
+    host.click(21);
+    assert_eq!(host.name(0), "Chunk Loader");
+    assert_eq!(host.name(53), " ");
+    host.click(45);
+    host.click(45);
+    assert!(host.current().title.starts_with("Players Selling"));
+    host.click(52);
+    host.click(21);
+    assert!(host.lore(0).contains(&"Right-click to unfavorite".into()));
+    host.click(0);
+    host.click(18);
+    assert!(host.current().title.starts_with("Special"));
+    host.dismiss();
+    host.command("market");
+    assert!(host.current().title.starts_with("Market"));
+    assert_eq!(host.name(45), " ");
+    host.click(8);
+    let loader = (0..2).find(|&i| host.name(i) == "Chunk Loader").unwrap();
+    host.right(loader);
+    with_smp(|s| {
+        trading::save_menus(&dir, &mut s.market_menus);
+        s.market_menus = trading::load_menus(&dir);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+    host.command("market");
+    assert!(host.current().title.starts_with("Market"));
+    host.click(52);
+    host.click(21);
+    assert!(host.current().title.starts_with("Special"));
+    assert!(host.lore(0).contains(&"Right-click to favorite".into()));
+    host.click(8);
+    assert_eq!(host.name(0), "Diamond ★");
+    assert!(host.current().items[1].is_none());
+}
+
+#[test]
+fn loader_checkout_delivers_a_distinct_resellable_stack_once() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut smp = fixture();
+    smp.claims = Claims::open(&audit_path().with_extension("claims"), Default::default());
+    smp.places =
+        smp_places::Places::open(&audit_path().with_extension("places"), Default::default());
+    let mut host = MenuHost::new(&smp);
+    let block = "minecraft:lodestone";
+    let _ = loaders::ITEM.set(host.item_key(&Identifier::parse(block).unwrap()).unwrap());
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+    host.give(0, block, 1);
+    with_smp(|s| {
+        let places = s.places.as_mut().unwrap();
+        for i in 0..36_000 {
+            places.played(DUCKY, i * 1000, i == 35_999);
+        }
+    });
+    host.command("chunkloader");
+    assert!(
+        host.lore(13)
+            .iter()
+            .any(|line| line.contains("1s of non-AFK"))
+    );
+    let locked_balance = balance();
+    host.click(13);
+    assert_eq!(balance(), locked_balance);
+    with_smp(|s| s.places.as_mut().unwrap().played(DUCKY, 36_000_000, false));
+    host.command("chunkloader");
+    assert_eq!(host.name(13), "Buy · 500 coins");
+    assert!(host.lore(13).iter().any(|line| line.contains("3×3 chunks")));
+    assert!(
+        host.lore(13)
+            .iter()
+            .any(|line| line.contains("250 coins/hour"))
+    );
+    // Mode can change with an actionable offer already on screen.
+    host.creative = true;
+    host.click(13);
+    assert_eq!(balance(), locked_balance);
+    host.command("market");
+    host.click(8);
+    let favorites = host.current().clone();
+    host.click(0);
+    let messages = host.chat.len();
+    host.click(18);
+    assert!(host.chest.as_ref() == Some(&favorites));
+    host.click(0);
+    assert!(host.lore(13).iter().any(|line| line.contains("Survival")));
+    host.click(13);
+    assert_eq!(balance(), locked_balance);
+    host.click(18);
+    host.command("chunkloader");
+    host.dismiss();
+    assert_eq!(host.chat.len(), messages);
+    host.creative = false;
+    host.command("market search chunk loader");
+    assert_eq!(host.name(0), "Chunk Loader");
+    host.click(0);
+    let offer = host.window;
+    let before = balance();
+    host.click(13);
+    assert_eq!(balance(), before - 500);
+    host.command("market search chunk loader");
+    host.stale(offer, 13);
+    let mut game = Game::new(&mut host);
+    game.acting = Some(DUCKY);
+    let slots = game.native_player_stacks(DUCKY).unwrap();
+    assert_eq!(game.native_count_items(block), 1);
+    let item = slots.iter().flatten().find(|s| loaders::marked(s)).unwrap();
+    assert_eq!(item.count(), 1);
+    assert!(!listing::offer_eligible(&game, item));
+    assert_eq!(unsellable(&game, item), None);
+    let listed = whole_of(&game, item).unwrap();
+    assert_eq!(listed.item, "smp:chunk_loader");
+    assert!(loaders::marked(&decode_stack(&game, &listed.data).unwrap()));
 }
 
 #[test]
@@ -3419,4 +3602,19 @@ fn a_rejected_sign_update_is_not_activity() {
     let flow = crate::Mod.serverbound_packet_body(&mut host, &mut event);
     assert!(!matches!(flow, mod_api::Flow::Cancel));
     assert!(!interacted(who));
+}
+
+#[test]
+fn a_loader_placed_but_not_registered_comes_back_when_mined() {
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut smp = fixture();
+    let _sites = loaders::SITE_RESETS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // Whatever refuses it here passed the check made before the placement.
+    smp.loaders.config.enabled = false;
+    let (dimension, pos) = ("minecraft:overworld", [71_000, 70, 71_000]);
+    assert!(!loaders::returns_device(dimension, pos));
+    assert!(loaders::register(&mut smp, Some(DUCKY), dimension.into(), pos).is_err());
+    assert!(loaders::returns_device(dimension, pos));
 }
