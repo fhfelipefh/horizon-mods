@@ -311,7 +311,6 @@ impl Hooks for Mod {
         host: &mut dyn ServerHost,
         event: &mut mod_api::BreakBlockEvent<'_>,
     ) -> Flow {
-        acting_player_interacted(host);
         let mut canceled = event.cancelled;
         glue::guard(
             &mut Game::new(host),
@@ -319,6 +318,10 @@ impl Hooks for Mod {
             glue::Need::Break,
             &mut canceled,
         );
+        // Only what is let through counts as activity.
+        if !canceled {
+            acting_player_interacted(host);
+        }
         cancel(canceled && !event.cancelled)
     }
 
@@ -331,7 +334,6 @@ impl Hooks for Mod {
         let HostSide::Server(host) = host else {
             return Flow::Continue;
         };
-        glue::interaction(event.click.player);
         let mut canceled = event.cancelled;
         claims_glue::right_click(
             &mut Game::new(host),
@@ -339,6 +341,9 @@ impl Hooks for Mod {
             event.click.pos,
             &mut canceled,
         );
+        if !canceled {
+            glue::used(event.click.player);
+        }
         if !canceled
             && event.click.hand == mod_api::Hand::Main
             && event.click.stack.is_none()
@@ -356,7 +361,6 @@ impl Hooks for Mod {
         host: &mut dyn ServerHost,
         event: &mut mod_api::FillBucketEvent<'_>,
     ) -> Flow {
-        acting_player_interacted(host);
         let mut canceled = event.cancelled;
         glue::guard(
             &mut Game::new(host),
@@ -364,6 +368,9 @@ impl Hooks for Mod {
             glue::Need::Toggles(&[smp_claim_settings::Toggle::Buckets]),
             &mut canceled,
         );
+        if !canceled {
+            acting_player_interacted(host);
+        }
         cancel(canceled && !event.cancelled)
     }
 
@@ -374,7 +381,6 @@ impl Hooks for Mod {
         host: &mut dyn ServerHost,
         event: &mut mod_api::AttackEntityEvent<'_>,
     ) -> Flow {
-        acting_player_interacted(host);
         let mut canceled = event.cancelled;
         glue::attack(
             &mut Game::new(host),
@@ -384,6 +390,9 @@ impl Hooks for Mod {
             event.pos,
             &mut canceled,
         );
+        if !canceled {
+            acting_player_interacted(host);
+        }
         cancel(canceled && !event.cancelled)
     }
 
@@ -450,7 +459,7 @@ impl Hooks for Mod {
         let HostSide::Server(host) = host else {
             return Flow::Continue;
         };
-        glue::interaction(event.click.player);
+        glue::used(event.click.player);
         let game = Game::new(host);
         let id = game.item_id(event.click.stack);
         claims_glue::aim_clicked(
@@ -484,7 +493,6 @@ impl Hooks for Mod {
         let HostSide::Server(host) = host else {
             return None;
         };
-        acting_player_interacted(host);
         let mut claimed = false;
         claims_glue::interact_entity(
             &mut Game::new(host),
@@ -493,6 +501,9 @@ impl Hooks for Mod {
             event.stack,
             &mut claimed,
         );
+        if !claimed && let Some(player) = host.players().acting_player() {
+            glue::used(player.uuid());
+        }
         claimed.then_some(InteractionResult::Fail)
     }
 

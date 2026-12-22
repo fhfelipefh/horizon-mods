@@ -902,6 +902,7 @@ fn afk_kicks_only_the_sampled_session_and_allows_staff_to_rejoin() {
         name: "Alex".into(),
         pose: [0.0; 5],
         interacted: false,
+        used: false,
     };
     pr.tick(std::slice::from_ref(&player), "d", now - 3_000_000, &[]);
     pr.tick(std::slice::from_ref(&player), "d", now - 1_200_000, &[]);

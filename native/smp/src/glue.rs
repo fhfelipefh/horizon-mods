@@ -290,6 +290,8 @@ static TRADE_LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static PENDING_SLEEP: Mutex<Vec<smp_presence::Act>> = Mutex::new(Vec::new());
 /// Hooks may run while STATE is locked. Coalesce interactions until the next presence sample.
 static INTERACTIONS: Mutex<BTreeSet<u128>> = Mutex::new(BTreeSet::new());
+/// Uses of a block, item or entity, which a held button repeats.
+static USES: Mutex<BTreeSet<u128>> = Mutex::new(BTreeSet::new());
 /// Whether an `/rtp` waits for its land: the Overworld's tick reads it then.
 static RTP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The owner of the chunk tickets `/rtp` holds while it looks for land.
@@ -3594,6 +3596,10 @@ pub(crate) fn interaction(uuid: u128) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(uuid);
+}
+
+pub(crate) fn used(uuid: u128) {
+    USES.lock().unwrap_or_else(|e| e.into_inner()).insert(uuid);
 }
 
 pub(crate) fn sign_reply(game: &Game<'_>, uuid: u128, body: &[u8]) -> bool {
@@ -7204,6 +7210,10 @@ pub(crate) fn tick(game: &mut Game<'_>) {
     let interactions = n
         .is_multiple_of(20)
         .then(|| std::mem::take(&mut *INTERACTIONS.lock().unwrap_or_else(|e| e.into_inner())));
+    let uses = n
+        .is_multiple_of(20)
+        .then(|| std::mem::take(&mut *USES.lock().unwrap_or_else(|e| e.into_inner())))
+        .unwrap_or_default();
     if let Some(interactions) = interactions
         && smp.switches.on(Part::Presence)
         && let Ok(pr) = &mut smp.presence
@@ -7215,6 +7225,7 @@ pub(crate) fn tick(game: &mut Game<'_>) {
                 uuid: p.uuid,
                 name: p.name.clone(),
                 interacted: interactions.contains(&p.uuid),
+                used: uses.contains(&p.uuid),
                 pose: [
                     p.position[0],
                     p.position[1],
@@ -7258,7 +7269,11 @@ pub(crate) fn tick(game: &mut Game<'_>) {
         && let Ok(places) = &mut smp.places
     {
         for player in &players {
-            let afk = smp.presence.as_ref().is_ok_and(|p| p.is_afk(player.uuid));
+            // A session earns nothing before its first input.
+            let afk = smp
+                .presence
+                .as_ref()
+                .is_ok_and(|p| p.is_afk(player.uuid) || p.unstarted(player.uuid));
             places.played(player.uuid, now, afk);
         }
     }
