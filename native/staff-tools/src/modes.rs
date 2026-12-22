@@ -1,7 +1,9 @@
 //! Staff mode in the game: the inventory behind `staffmode.rs`, `/staffmode`, the kit's right
 //! clicks, and handing back what a held player threw.
 
-use mod_api::{Compound, HostTransaction, ItemStack, PlayerRef, ServerHost, Tag, Text};
+use mod_api::{
+    ActiveEffect, Compound, HostTransaction, ItemStack, PlayerRef, ServerHost, Tag, Text,
+};
 
 use crate::invsee::Kind;
 use crate::staffmode::{Bag, Joined, MARK, SLOTS, Tool};
@@ -11,6 +13,25 @@ use crate::{actions, invsee_glue, menu, nbt_codec, perm, store};
 const MAIN: usize = 36;
 /// Ticks within which a second kit use is the same click.
 const KIT_GAP: u64 = 4;
+
+/// Creative drag-to-trash sends an empty slot. Only trust the existing server stack.
+pub fn clears_non_kit_item(host: &dyn ServerHost, event: &mod_api::CreativeSlotEvent<'_>) -> bool {
+    if event.item != "minecraft:air" || event.count != 0 {
+        return false;
+    }
+    let slot = match event.slot {
+        5..=8 => 44 - event.slot, // Menu armour is head first. Inventory armour is feet first.
+        36..=44 => event.slot - 36,
+        9..=35 => event.slot,
+        45 => 40,
+        _ => return false,
+    };
+    read_slots(host, event.player).is_ok_and(|slots| {
+        slots[slot as usize]
+            .as_ref()
+            .is_some_and(|stack| tool_of(stack).is_none())
+    })
+}
 
 fn read_slots(host: &dyn ServerHost, uuid: u128) -> Result<Vec<Option<ItemStack>>, String> {
     let held = host
@@ -184,11 +205,33 @@ pub fn tool_of(stack: &ItemStack) -> Option<Tool> {
     }
 }
 
-/// Lets staff mode's player fly (`on`), or puts back the flight their game mode gives.
-pub fn set_flight(host: &mut dyn ServerHost, uuid: u128, on: bool) {
+/// Gives or takes staff mode's night vision: infinite, with no particles and no icon. Taking it
+/// leaves any other night vision alone.
+fn set_night_vision(host: &mut dyn ServerHost, player: PlayerRef, on: bool) {
+    let (Some(living), Some(key)) = (
+        host.living(player.entity()),
+        host.effect_key("minecraft:night_vision"),
+    ) else {
+        return;
+    };
+    if on {
+        let effect = ActiveEffect::new(key, -1, 0, false, false, false);
+        living.add_effect(host, &effect);
+    } else if living
+        .effect(host, key)
+        .is_some_and(|e| e.duration == -1 && !e.visible && !e.show_icon)
+    {
+        living.remove_effect(host, key);
+    }
+}
+
+/// Gives staff mode's player flight and night vision (`on`), or takes them back, leaving the
+/// flight their game mode gives.
+pub fn set_powers(host: &mut dyn ServerHost, uuid: u128, on: bool) {
     let Some(player) = host.player(uuid) else {
         return;
     };
+    set_night_vision(host, player, on);
     let Some(mut abilities) = player.abilities(host) else {
         return;
     };
@@ -243,7 +286,7 @@ fn enter(host: &mut dyn ServerHost, actor: &Actor, uuid: u128) {
         return actor.answer(host, "mode-failed", &[("error", &error)]);
     }
     state::with(|s| s.in_mode.insert(uuid));
-    set_flight(host, uuid, true);
+    set_powers(host, uuid, true);
     if vanish {
         actions::set_vanish(host, actor, uuid, &actor.name, true);
     }
@@ -266,7 +309,7 @@ pub fn leave(host: &mut dyn ServerHost, actor: &Actor, uuid: u128, appear: bool)
     let saved = modes.leave(uuid, &mut HostBag { host, uuid });
     match saved {
         Ok(saved) => {
-            set_flight(host, uuid, false);
+            set_powers(host, uuid, false);
             if appear && saved.vanished {
                 actions::set_vanish(host, actor, uuid, &actor.name, false);
             }
@@ -321,7 +364,7 @@ pub fn restore(host: &mut dyn ServerHost, uuid: u128) {
         }
         Ok(Joined::Restored) => {
             state::with(|s| s.restores.remove(&uuid));
-            set_flight(host, uuid, false);
+            set_powers(host, uuid, false);
             tell(host, uuid, message("mode-restored", &[]));
             let _ = record(&actor, "staffmode-restore", None, "after a restart");
         }
@@ -552,16 +595,17 @@ mod tests {
         );
     }
     use mod_api::__private::game::{BackendMutRefOf, BackendRefOf};
-    use mod_api::__private::parts_installation::{item_key, item_key_slot};
+    use mod_api::__private::parts_installation::{effect_key, item_key, item_key_slot};
     use mod_api::prelude::{
-        ItemsHost, KeysBackend, LivingHost, ModStateServerHost, PlayersBackend, PlayersBackendMut,
-        PlayersClientBackend, PlayersHost, PlayersServerHost,
+        ItemsHost, KeysBackend, KeysHost, LivingBackend, LivingBackendMut, LivingClientBackend,
+        LivingHost, ModStateServerHost, PlayersBackend, PlayersBackendMut, PlayersClientBackend,
+        PlayersHost, PlayersServerHost,
     };
     use mod_api::testing::FakeHost;
     use mod_api::{
-        Backend, BackendMut, BackendMutRef, BackendRef, DimensionKey, EntityRef, Host, Identifier,
-        ItemKey, LevelRef, PlayerAbilities, PlayerDataRefusal, TextFormError, TransactionSeal,
-        WorldEpoch,
+        Backend, BackendMut, BackendMutRef, BackendRef, DimensionKey, EffectKey, EntityRef, Host,
+        Identifier, ItemKey, LevelRef, PlayerAbilities, PlayerDataRefusal, TextFormError,
+        TransactionSeal, WorldEpoch,
     };
 
     #[test]
@@ -612,6 +656,7 @@ mod tests {
         fail_write: bool,
         slots: Vec<Option<ItemStack>>,
         abilities: PlayerAbilities,
+        effect: Option<ActiveEffect>,
         told: Vec<Text>,
     }
 
@@ -632,6 +677,7 @@ mod tests {
                     fly_speed: 0.05,
                     walk_speed: 0.1,
                 }),
+                effect: None,
                 told: Vec::new(),
             }
         }
@@ -659,11 +705,16 @@ mod tests {
         }
     }
     impl LivingHost for RestoreHost {
-        fn living(&self, _entity: EntityRef) -> Option<mod_api::LivingRef> {
-            None
+        fn living(&self, entity: EntityRef) -> Option<mod_api::LivingRef> {
+            self.local.then(|| mod_api::LivingRef::new(entity))
         }
     }
-    mod_api::impl_host_areas!(RestoreHost, except(items, living, players));
+    mod_api::impl_host_areas!(RestoreHost, except(items, keys, living, players));
+    impl KeysHost for RestoreHost {
+        fn effect_key(&self, id: &str) -> Option<EffectKey> {
+            (id == "minecraft:night_vision").then(|| effect_key(1))
+        }
+    }
 
     impl ServerHost for RestoreHost {
         fn backend_mut(&mut self) -> Option<BackendMutRef<'_>> {
@@ -690,6 +741,7 @@ mod tests {
         fn item_key_id(&self, key: ItemKey) -> String {
             match item_key_slot(key) {
                 1 => "minecraft:diamond".into(),
+                2 => "minecraft:filled_map".into(),
                 _ => "minecraft:stone".into(),
             }
         }
@@ -724,7 +776,16 @@ mod tests {
             Some(false)
         }
     }
-    mod_api::impl_backend_areas!(RestoreHost, except(keys, players));
+    impl LivingClientBackend for RestoreHost {}
+    impl LivingBackend for RestoreHost {
+        fn living_health(&self, _: mod_api::LivingRef) -> Option<f32> {
+            Some(20.0)
+        }
+        fn living_effect(&self, _: mod_api::LivingRef, _: EffectKey) -> Option<ActiveEffect> {
+            self.effect.clone()
+        }
+    }
+    mod_api::impl_backend_areas!(RestoreHost, except(keys, living, players));
 
     impl BackendMut for RestoreHost {}
     impl PlayersBackendMut for RestoreHost {
@@ -752,10 +813,62 @@ mod tests {
             Ok(())
         }
     }
-    mod_api::impl_backend_mut_areas!(RestoreHost, except(players));
+    impl LivingBackendMut for RestoreHost {
+        fn living_add_effect(&mut self, _: mod_api::LivingRef, effect: &ActiveEffect) -> bool {
+            self.effect = Some(effect.clone());
+            true
+        }
+        fn living_remove_effect(&mut self, _: mod_api::LivingRef, _: EffectKey) -> bool {
+            self.effect.take().is_some()
+        }
+    }
+    mod_api::impl_backend_mut_areas!(RestoreHost, except(living, players));
+
+    #[test]
+    fn creative_trash_protects_the_kit_mark_regardless_of_item_type() {
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+        let mut host = RestoreHost::new(42, true);
+        host.slots[4] = ItemStack::new(item_key(2), 1);
+        host.slots[0] = ItemStack::new(item_key(1), 1);
+        let mut event = mod_api::CreativeSlotEvent {
+            player: 42,
+            name: "Staff",
+            slot: 40,
+            item: "minecraft:air",
+            count: 0,
+            cancelled: false,
+        };
+        assert!(clears_non_kit_item(&host, &event));
+        event.slot = 36;
+        assert!(clears_non_kit_item(&host, &event));
+
+        let mut mark = Compound::new();
+        mark.insert(MARK.into(), Tag::String(Tool::Freeze.id().into()));
+        let mut patch = Compound::new();
+        patch.insert("minecraft:custom_data".into(), Tag::Compound(mark));
+        host.slots[0]
+            .as_mut()
+            .unwrap()
+            .apply_components(&patch)
+            .unwrap();
+        assert!(!clears_non_kit_item(&host, &event));
+        host.slots[39] = host.slots[0].clone();
+        host.slots[36] = host.slots[4].clone();
+        event.slot = 5;
+        assert!(!clears_non_kit_item(&host, &event));
+        event.slot = 8;
+        assert!(clears_non_kit_item(&host, &event));
+        event.slot = -1;
+        assert!(!clears_non_kit_item(&host, &event));
+        event.slot = 40;
+        event.item = "minecraft:diamond";
+        event.count = 1;
+        assert!(!clears_non_kit_item(&host, &event));
+    }
 
     #[test]
     fn restore_stays_queued_on_far_or_failed_attempt_until_local_restore_succeeds() {
+        let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
         let _serial = state::test_serial();
         let dir =
             std::env::temp_dir().join(format!("staff-tools-restore-retry-{}", std::process::id()));
@@ -788,6 +901,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(local.slots[0], None);
+        set_powers(&mut local, uuid, true);
+        let night_vision = ActiveEffect::new(effect_key(1), -1, 0, false, false, false);
+        assert_eq!(local.effect, Some(night_vision));
 
         // 1. Far host (e.g. global server_tick) must keep `uuid` in `restores` and NOT fail loudly.
         let mut far = RestoreHost::new(uuid, false);
@@ -814,6 +930,7 @@ mod tests {
         assert_eq!(local.slots[0], Some(diamond));
         assert!(!local.abilities.may_fly);
         assert!(!local.abilities.flying);
+        assert_eq!(local.effect, None);
 
         state::set(None);
         let _ = std::fs::remove_dir_all(&dir);

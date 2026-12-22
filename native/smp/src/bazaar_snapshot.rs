@@ -108,6 +108,7 @@ fn fixture() -> Smp {
         auction: Some(auction),
         report: None,
         shop: Default::default(),
+        guide_menus: Default::default(),
         navigation: Default::default(),
         market_menus: Default::default(),
         rtp_menus: Default::default(),
@@ -1835,6 +1836,17 @@ fn restricted_claim_refuses_both_home_commands_and_cancels_warmups() {
             &mut Vec::new(),
         );
         assert!(p.pending.is_empty());
+        // With claims switched off their rules no longer apply.
+        let op = Player {
+            uuid: MOTCH,
+            name: "Motch".into(),
+            may: crate::smp_perm::Grants::at_level(3),
+        };
+        s.switches.command(&op, 0, "smp off claims");
+    });
+    host.run("sethome farm");
+    with_smp(|s| {
+        assert_eq!(s.places.as_ref().unwrap().homes_of(DUCKY).len(), 1);
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -3945,4 +3957,32 @@ fn instant_market_ux_consistency_and_custom_confirm_price_lock() {
     assert_eq!(host.name(14), "256 items");
     assert_eq!(host.name(16), "All (20)");
     assert_eq!(host.name(31), "Custom Quantity");
+}
+
+#[test]
+fn order_mail_stays_claimable_while_orders_are_closed() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut smp = fixture();
+    smp.claims = Claims::open(
+        &audit_path().with_extension("closed-claims"),
+        Default::default(),
+    );
+    smp.market.config.orders.enabled = false;
+    let mut host = MenuHost::new(&smp);
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+    let closed = |host: &MenuHost| {
+        host.chat
+            .iter()
+            .any(|line| line.plain().contains("Orders are closed."))
+    };
+    host.run("order claim");
+    assert!(!closed(&host));
+    host.run("order buy diamond 1 1");
+    assert!(closed(&host));
 }
