@@ -1876,6 +1876,22 @@ fn restricted_claim_refuses_both_home_commands_and_cancels_warmups() {
 }
 
 #[test]
+fn a_saved_high_demand_sort_stays_readable_by_older_builds() {
+    let dir = audit_path().with_extension("demand-prefs");
+    let mut menus = smp_market_menu::Menus::default();
+    menus.change_profile(DUCKY).sort = smp_market_menu::Sort::Demand;
+    trading::save_menus(&dir, &mut menus);
+    let file = std::fs::read(dir.join("trading_preferences.json")).unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&file).unwrap();
+    assert_eq!(saved[DUCKY.to_string()]["sort"], "Popular");
+    assert_eq!(
+        trading::load_menus(&dir).prefs_of(DUCKY).sort,
+        smp_market_menu::Sort::Demand
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn special_category_and_removable_loader_favorite_survive_market_reload() {
     use mod_api::__private::{ModPhase, PhaseOwner};
     mod_api::__private::initialize().unwrap();
