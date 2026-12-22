@@ -623,7 +623,7 @@ impl Market {
         }
         let mid = base_mid(base.buy, base.sell);
         let value = if self.config.dynamic.enabled {
-            book.fill_curve_f64(&self.config.dynamic, id, mid, self.unit_move(id), 1.0, bid)
+            book.fill_curve(&self.config.dynamic, id, mid, self.unit_move(id), 1, bid)
                 .0
         } else {
             mid.trunc()
