@@ -181,7 +181,6 @@ pub enum Cell {
     Page(usize),
     SellAll,
     Help,
-    Close,
 }
 
 /// What a click asks for.
@@ -195,7 +194,6 @@ pub enum Click {
     Buy(String, u32),
     /// Sell everything the market buys.
     SellAll,
-    Close,
 }
 
 /// The categories as shown: each with only the items the market trades,
@@ -249,7 +247,6 @@ impl Shop {
         }
         cells[HELP] = Cell::Help;
         cells[SELL_ALL] = Cell::SellAll;
-        cells[BACK] = Cell::Close;
         match page {
             Page::Main => {
                 for (slot, c) in CATEGORY_SLOTS.iter().zip(&cats) {
@@ -301,7 +298,6 @@ impl Shop {
                 Click::Show(Page::Category(i, *target))
             }
             (Some(Cell::SellAll), _) => Click::SellAll,
-            (Some(Cell::Close), _) => Click::Close,
             _ => Click::Nothing,
         };
         if let (Click::Show(p), Some(v)) = (&click, self.views.get_mut(&uuid)) {
@@ -389,7 +385,7 @@ mod tests {
             (cells[48].clone(), cells[53].clone()),
             (Cell::Filler, Cell::Filler)
         );
-        assert_eq!(cells[BACK], Cell::Close);
+        assert_eq!(cells[BACK], Cell::Filler);
     }
 
     #[test]
@@ -431,7 +427,7 @@ mod tests {
         assert_eq!(shop.views[&ALEX].1, Page::Main);
         assert_eq!(
             shop.click(&config, &market, ALEX, BACK, false),
-            Click::Close
+            Click::Nothing
         );
     }
 
