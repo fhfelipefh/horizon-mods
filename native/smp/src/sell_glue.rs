@@ -618,14 +618,8 @@ pub(super) fn clicked(game: &mut impl SellHost, smp: &mut Smp, uuid: u128, slot:
         game.close_menu(uuid);
         return;
     }
-    if !game.is_local_player(uuid) {
-        return;
-    }
-    if slot == PREVIEW as i32 && smp.market.config.orders.enabled {
-        closed(game, smp, uuid);
-        game.close_menu(uuid);
-        return;
-    }
+    // Before the transfer check: a player on the way out gets the box back, so
+    // the menu's closing can't sell it.
     if slot == LIST_OFFERS as i32
         && smp.market.config.orders.enabled
         && smp
@@ -633,7 +627,23 @@ pub(super) fn clicked(game: &mut impl SellHost, smp: &mut Smp, uuid: u128, slot:
             .get(&uuid)
             .is_some_and(|b| b.delivery.is_none())
     {
+        // On the way out nothing is listed, whatever the prices are by now.
+        if !game.is_local_player(uuid) {
+            if let Some(b) = smp.sell_boxes.remove(&uuid) {
+                cancel(game, smp, uuid, b);
+            }
+            game.close_menu(uuid);
+            return;
+        }
         list_as_offers(game, smp, uuid);
+        return;
+    }
+    if !game.is_local_player(uuid) {
+        return;
+    }
+    if slot == PREVIEW as i32 && smp.market.config.orders.enabled {
+        closed(game, smp, uuid);
+        game.close_menu(uuid);
         return;
     }
     let mut out = Vec::new();
@@ -1453,6 +1463,54 @@ mod tests {
                 may: crate::smp_perm::Grants::NONE,
             };
             (uuid, me)
+        }
+
+        #[test]
+        fn quick_offers_wait_for_a_trade_or_a_transfer_to_finish() {
+            for case in ["trade", "transfer", "transfer-nothing-to-list"] {
+                let (uuid, me) = alex();
+                let mut host = FakeSellHost::new(uuid);
+                let (mut smp, dir) = test_smp(&format!("offers-{case}"), uuid);
+                smp.market.config.orders.enabled = true;
+                smp.market.config.orders.tax_percent = 0;
+                smp.market.config.dynamic.spread_percent = 35.0;
+                smp.economy.as_mut().unwrap().now = 10_000;
+                host.give_slot(uuid, 0, "minecraft:diamond", 16);
+                assert!(open(&mut host, &mut smp, &me, true, "sell").is_empty());
+                clicked(&mut host, &mut smp, uuid, (SIZE + 27) as i32);
+                if case == "trade" {
+                    let side = |uuid, name: &str| crate::trade_escrow::EscrowSide {
+                        uuid,
+                        name: name.into(),
+                        offer: Vec::new(),
+                        offer_wholes: Vec::new(),
+                        money: 0,
+                    };
+                    smp.region
+                        .trade_escrows
+                        .push(crate::trade_escrow::TradeEscrow::new(
+                            1,
+                            side(uuid, "Alex"),
+                            side(uuid + 1, "Sam"),
+                        ));
+                } else {
+                    host.remote.insert(uuid);
+                    if case == "transfer-nothing-to-list" {
+                        smp.market.config.orders.max_orders_per_player = 0;
+                    }
+                }
+                clicked(&mut host, &mut smp, uuid, LIST_OFFERS as i32);
+                closed(&mut host, &mut smp, uuid);
+                let economy = smp.economy.as_ref().unwrap();
+                assert_eq!(economy.orders.active_count(uuid, economy.now), 0, "{case}");
+                let back = if case == "trade" {
+                    host.count_item(uuid, "minecraft:diamond")
+                } else {
+                    smp.region.sell_returns[&uuid].iter().map(|w| w.count).sum()
+                };
+                assert_eq!(back, 16, "{case}");
+                std::fs::remove_dir_all(dir).ok();
+            }
         }
 
         #[test]
