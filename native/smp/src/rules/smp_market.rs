@@ -612,6 +612,29 @@ impl Market {
         self.value_on(&self.book, id, n, buy)
     }
 
+    /// Resting limits get price improvement against the opposite NPC leg.
+    /// The first unrounded unit bounds the average for every stack size
+    /// (rising purchases, falling sales). Rounding inward would let buyers
+    /// pool small fills and resell even after clearing the final offer.
+    pub(crate) fn maker_price(&self, book: &Book, id: &str, bid: bool, limit: i64) -> i64 {
+        let base = self.base(id);
+        if (bid && base.buy <= 0) || (!bid && !self.can_npc_sell(id)) {
+            return limit;
+        }
+        let mid = base_mid(base.buy, base.sell);
+        let value = if self.config.dynamic.enabled {
+            book.fill_curve(&self.config.dynamic, id, mid, self.unit_move(id), 1, bid)
+                .0
+        } else {
+            mid.trunc()
+        };
+        if bid {
+            limit.min(value.floor() as i64)
+        } else {
+            limit.max(value.ceil() as i64)
+        }
+    }
+
     pub(crate) fn value_on(&self, book: &Book, id: &str, n: u32, buy: bool) -> (i64, u32) {
         let b = self.base(id);
         let mid = base_mid(b.buy, b.sell);
@@ -724,15 +747,9 @@ impl Market {
         if self.config.orders.enabled
             && let Some(e) = economy
         {
-            for (id, summary) in e.orders.summaries(now) {
+            for (id, summary) in e.orders.priced_summaries(self, now) {
                 if let Some(p) = prices.get_mut(id) {
-                    if summary.asks.count > 0 && (p.buy == 0 || summary.asks.best < p.buy) {
-                        p.buy = summary.asks.best;
-                    }
-                    p.sell = p.sell.max(super::smp_orderbook::net_unit_price(
-                        summary.bids.best,
-                        self.config.orders.tax_percent,
-                    ));
+                    summary.apply_to(p, self.config.orders.tax_percent);
                 }
             }
         }
@@ -1374,6 +1391,21 @@ impl Market {
             buy,
         );
         self.book_dirty = true;
+    }
+
+    /// Records P2P order-book demand so 24h demand & time estimates stay accurate
+    /// as trading moves off the NPC curve. Does not touch NPC price factor or volume.
+    pub(crate) fn record_order_volume(&mut self, id: &str, n: u32, now: i64) {
+        if n == 0 {
+            return;
+        }
+        self.book.record_order_buy(id, n, now);
+        self.book_dirty = true;
+    }
+
+    /// Units of `id` bought by players (NPC + P2P) over the last 24 hours.
+    pub fn bought_24h(&self, id: &str, now: i64) -> u64 {
+        self.book.bought_24h(id, now)
     }
 }
 
