@@ -681,8 +681,7 @@ impl Market {
     }
 
     pub fn change(&self, id: &str, now: i64, minutes: u32) -> Option<f64> {
-        self.book
-            .change(id, now, minutes, self.price(id).reference())
+        self.book.change(id, now, minutes, self.book.latest(id)?)
     }
 
     /// The minute timer, called once a second: whether prices moved.
@@ -765,7 +764,11 @@ impl Market {
             .config
             .items
             .keys()
-            .map(|id| (id.clone(), title_name(id), self.price(id).reference()))
+            .map(|id| {
+                let price = self.book.latest(id);
+                let price = price.unwrap_or_else(|| self.price(id).reference());
+                (id.clone(), title_name(id), price)
+            })
             .collect();
         let lines = self.book.summary(&self.config.dynamic, &items, now);
         self.book.last_summary.clone_from(&lines);
@@ -1456,8 +1459,8 @@ impl WebView {
                         sell: base.sell,
                     }
                 };
-                let reference = if base.buy > 0 { q.buy } else { q.sell };
-                let change = |m| self.book.change(id, now, m, reference as f64).map(cents);
+                let latest = self.book.latest(id);
+                let change = |m| self.book.change(id, now, m, latest?).map(cents);
                 let category = categories
                     .iter()
                     .find(|c| c.1.contains(id))

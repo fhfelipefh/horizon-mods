@@ -8,6 +8,7 @@
 // hook points.
 
 use crate::border_glue;
+use crate::smp_orderbook::BestOffers;
 use crate::{
     casino_glue as smp_casino_glue,
     command_line::Usage,
@@ -117,6 +118,9 @@ pub struct Smp {
     quotes: HashMap<u128, HashMap<usize, orders::Button>>,
     /// When `web/market.json` was last written (ms).
     market_web: i64,
+    /// The book's best offers while open market menus are redrawn, read once
+    /// for all their viewers.
+    best_offers: Option<BestOffers>,
     /// Where the web pages are sent.
     web: WebPush,
     trades: Trades<ItemStack>,
@@ -314,6 +318,15 @@ fn open(dir: PathBuf, host: &dyn mod_api::Host) -> Smp {
             (Config::default(), false)
         }
     };
+    let old_minimum = smp_store::read_json::<Option<serde_json::Value>>(&config_path)
+        .ok()
+        .flatten()
+        .is_some_and(|v| v["market"]["orders"].get("min_order_coins").is_some());
+    if old_minimum {
+        log::warn!(
+            "[smp] market.orders.min_order_coins is no longer used: orders from 1 coin are taken"
+        );
+    }
     let mut config = config;
     // Prices never edited: today's defaults (the balances are untouched).
     let write = smp_market::migrate(&mut config.market) | write;
@@ -420,6 +433,7 @@ fn open(dir: PathBuf, host: &dyn mod_api::Host) -> Smp {
         order_menus: Default::default(),
         quotes: Default::default(),
         market_web: 0,
+        best_offers: None,
         web: config.web.clone(),
         trades: Trades::default(),
         games: Games::new(config.gambling),
@@ -901,7 +915,14 @@ impl Bag for GameBag<'_, '_> {
         self.0.native_carried_items()
     }
     fn count(&mut self, item: &str) -> u32 {
-        self.0.native_count_items(item)
+        let Some(slot) = self.1 else {
+            return self.0.native_count_items(item);
+        };
+        self.0
+            .acting
+            .and_then(|who| self.0.native_player_stacks(who)?.get_mut(slot)?.take())
+            .filter(|s| self.0.item_id(s) == item && listing::offer_eligible(self.0, s))
+            .map_or(0, |s| s.count())
     }
     fn take(&mut self, item: &str, count: u32) -> u32 {
         let Some(slot) = self.1 else {
@@ -916,11 +937,13 @@ impl Bag for GameBag<'_, '_> {
         let Some(stack) = stacks.get(slot).and_then(Option::as_ref) else {
             return 0;
         };
-        if stack.count() != count
-            || self.0.item_id(stack) != item
-            || !listing::offer_eligible(self.0, stack)
-            || self.0.set_slot(who, slot, None).is_err()
-        {
+        if self.0.item_id(stack) != item || !listing::offer_eligible(self.0, stack) {
+            return 0;
+        }
+        let Some(rest) = left_in_slot(stack, count) else {
+            return 0;
+        };
+        if self.0.set_slot(who, slot, rest).is_err() {
             return 0;
         }
         count
@@ -931,6 +954,17 @@ impl Bag for GameBag<'_, '_> {
     fn give(&mut self, item: &str, count: u32) -> u32 {
         self.0.native_give_items(item, count)
     }
+}
+
+/// What stays in a slot after `count` of its stack are sold; `None` if it
+/// holds fewer.
+fn left_in_slot(stack: &ItemStack, count: u32) -> Option<Option<ItemStack>> {
+    let left = stack.count().checked_sub(count)?;
+    Some((left > 0).then(|| {
+        let mut rest = stack.clone();
+        let _ = rest.set_count(left);
+        rest
+    }))
 }
 
 /// The most encoded data one listed stack may carry (a shulker box of
@@ -1493,6 +1527,13 @@ fn process_region_work(
             .filter(|&u| game.is_local_in_level(u, level))
             .collect();
         let mut ops = Vec::new();
+        if !local.is_empty() {
+            smp.best_offers = smp
+                .economy
+                .as_ref()
+                .ok()
+                .map(|e| e.orders.best_offers(e.now));
+        }
         for uuid in local {
             smp.region.market_refreshes.remove(&uuid);
             if smp
@@ -1504,6 +1545,7 @@ fn process_region_work(
                 refresh_market_items(game, smp, uuid, now);
             }
         }
+        smp.best_offers = None;
         let local_sells: Vec<u128> = smp
             .region
             .sell_refreshes
@@ -4585,12 +4627,26 @@ fn market_prices(
             .unwrap_or_default(),
         Page::Search(_) => smp.market.config.items.keys().cloned().collect(),
     };
+    let economy = smp.economy.as_ref().ok();
+    let own;
+    let best = match (&smp.best_offers, economy) {
+        (Some(shared), _) => Some(shared),
+        (None, Some(e)) => {
+            own = e.orders.best_offers(e.now);
+            Some(&own)
+        }
+        (None, None) => None,
+    };
+    let played = smp.places.as_ref().map_or(0, |p| p.played_seconds(who));
     prices.live = ids
         .into_iter()
         .filter(|id| prefs.filter != Filter::Owned || prices.owned.contains(id))
         .filter(|id| !matches!(page, Page::Search(_)) || smp_market_menu::matches(id, &prefs.query))
         .map(|id| {
-            let price = live_prices(smp, who, &id);
+            let price = match economy.zip(best) {
+                Some((e, best)) => smp.market.unit_prices_over(e, best, who, &id, played),
+                None => live_prices(smp, who, &id),
+            };
             (id, price)
         })
         .collect();
@@ -4846,11 +4902,9 @@ fn market_items(
                 }
             }
             C::Chart(id) => {
-                let live = prices.live[&id];
                 let mut lines = vec![];
                 for (label, minutes) in [("1h", 60), ("24h", 1440)] {
-                    if let Some(delta) = smp.market.book.change(&id, now, minutes, live.reference())
-                    {
+                    if let Some(delta) = smp.market.change(&id, now, minutes) {
                         lines.push(change_line(label, Some(delta)));
                     }
                 }
@@ -5523,6 +5577,11 @@ fn market_minute(game: &mut Game<'_>, smp: &mut Smp, players: &[NativeServerPlay
         .filter(|v| v.1.0.is_some())
         .map(|v| *v.0)
         .collect();
+    smp.best_offers = smp
+        .economy
+        .as_ref()
+        .ok()
+        .map(|e| e.orders.best_offers(e.now));
     for uuid in open {
         if game.is_local_player(uuid) {
             refresh_market_items(game, smp, uuid, now);
@@ -5530,6 +5589,7 @@ fn market_minute(game: &mut Game<'_>, smp: &mut Smp, players: &[NativeServerPlay
             smp.region.market_refreshes.insert(uuid);
         }
     }
+    smp.best_offers = None;
     let open_sells: Vec<u128> = smp.sell_boxes.keys().copied().collect();
     for uuid in open_sells {
         if game.is_local_player(uuid) {
@@ -7176,6 +7236,19 @@ static STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 mod auction_provenance_tests {
     use super::*;
+
+    #[test]
+    fn a_sale_from_a_slot_leaves_the_rest_there_and_never_takes_from_elsewhere() {
+        use mod_api::prelude::ItemsHost;
+        let mut host = mod_api::testing::FakeHost::new();
+        let emerald = mod_api::Identifier::parse("minecraft:emerald").unwrap();
+        host.registries.resolve_items([emerald.clone()]).unwrap();
+        let ten = ItemStack::new(host.item_key(&emerald).unwrap(), 10).unwrap();
+        let rest = |count| left_in_slot(&ten, count).map(|r| r.map_or(0, |r| r.count()));
+        assert_eq!(rest(4), Some(6));
+        assert_eq!(rest(10), Some(0));
+        assert_eq!(rest(11), None);
+    }
 
     #[test]
     fn removal_refuses_holds_and_partial_tracked_listings() {

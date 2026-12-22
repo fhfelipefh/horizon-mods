@@ -728,6 +728,12 @@ impl Book {
 
     /// The change of `id`'s price over the last `minutes`, in percent (None
     /// without a point that old).
+    /// The last price written to `id`'s history, player offers included: what
+    /// [`Self::change`] compares with, so both ends are the same price.
+    pub fn latest(&self, id: &str) -> Option<f64> {
+        Some(self.items.get(id)?.minutes.last()?.price)
+    }
+
     pub fn change(&self, id: &str, now: i64, minutes: u32, price_now: f64) -> Option<f64> {
         let t = self.items.get(id)?;
         let at = now - i64::from(minutes) * MINUTE_MS;

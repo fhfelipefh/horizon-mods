@@ -1093,6 +1093,7 @@ mod tests {
                 order_menus: Default::default(),
                 quotes: Default::default(),
                 market_web: 0,
+                best_offers: None,
                 web: Default::default(),
                 trades: Default::default(),
                 games: crate::smp_games::Games::new(Default::default()),

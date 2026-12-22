@@ -93,6 +93,23 @@ impl Summary {
     }
 }
 
+/// See [`Orders::best_offers`].
+#[derive(Debug, Default)]
+pub struct BestOffers(BTreeMap<String, [Vec<SellOffer>; 2]>);
+
+impl BestOffers {
+    /// The orders `who` could trade one `item` with, best first.
+    fn makers(&self, buy: bool, item: &str, who: u128) -> Vec<&SellOffer> {
+        let owner = uuid_string(who);
+        self.0
+            .get(item)
+            .into_iter()
+            .flat_map(|sides| &sides[usize::from(!buy)])
+            .filter(|o| o.owner != owner)
+            .collect()
+    }
+}
+
 impl Orders {
     pub fn summaries(&self, now: i64) -> BTreeMap<&str, Summary> {
         let mut items = BTreeMap::<&str, Summary>::new();
@@ -211,6 +228,28 @@ impl Orders {
             )
         });
         orders
+    }
+
+    /// What `makers` would put first for any viewer, from one pass over the
+    /// book: the best order of each item and side, and the best of another
+    /// owner for a viewer who owns that one.
+    pub fn best_offers(&self, now: i64) -> BestOffers {
+        let key = |bid: bool, o: &SellOffer| {
+            let price = if bid { -o.unit_price } else { o.unit_price };
+            (price, o.created_ms, o.id)
+        };
+        let mut best = BTreeMap::<String, [Vec<SellOffer>; 2]>::new();
+        for (bid, order) in self.entries(now) {
+            let side = &mut best.entry(order.item.clone()).or_default()[usize::from(bid)];
+            match side.iter().position(|o| o.owner == order.owner) {
+                Some(i) if key(bid, order) < key(bid, &side[i]) => side[i] = order.clone(),
+                Some(_) => continue,
+                None => side.push(order.clone()),
+            }
+            side.sort_by_key(|o| key(bid, o));
+            side.truncate(2);
+        }
+        BestOffers(best)
     }
 
     pub fn best_bid(&self, item: &str, who: u128, now: i64) -> Option<&SellOffer> {
@@ -796,8 +835,24 @@ impl Market {
     /// Compare the next resting price with the incremental whole-coin cost
     /// on the curve. Integrate NPC units as one batch so rounding is shared.
     fn route(&self, e: &Economy, book: &Book, r: Request<'_>, npc_limit: u32) -> Quote {
+        let makers = if self.config.orders.enabled {
+            e.orders.makers(r.buy, r.item, r.who, e.now)
+        } else {
+            Vec::new()
+        };
+        self.route_over(book, r, npc_limit, makers)
+    }
+
+    /// [`Self::route`] against these resting orders, best first.
+    fn route_over(
+        &self,
+        book: &Book,
+        r: Request<'_>,
+        npc_limit: u32,
+        makers: Vec<&SellOffer>,
+    ) -> Quote {
         let Request {
-            who,
+            who: _,
             item,
             qty,
             buy,
@@ -839,11 +894,6 @@ impl Market {
         if buy && let Route::Limit(limit) = route {
             npc_left = buy_prefix(npc_left, limit);
         }
-        let makers = if self.config.orders.enabled {
-            e.orders.makers(buy, item, who, e.now)
-        } else {
-            Vec::new()
-        };
         let mut left = qty;
         let mut npc = 0;
         for o in makers {
@@ -952,6 +1002,37 @@ impl Market {
         Price {
             buy: self.buy_quote(e, who, item, 1).total,
             sell: sell.total,
+        }
+    }
+
+    /// [`Self::unit_prices`] for many items, from one pass over the book.
+    pub fn unit_prices_over(
+        &self,
+        e: &Economy,
+        best: &BestOffers,
+        who: u128,
+        item: &str,
+        played: i64,
+    ) -> Price {
+        let quote = |buy, npc_limit| {
+            let makers = if self.config.orders.enabled {
+                best.makers(buy, item, who)
+            } else {
+                Vec::new()
+            };
+            let request = Request {
+                who,
+                item,
+                qty: 1,
+                buy,
+                route: Route::Market,
+            };
+            self.route_over(&self.book, request, npc_limit, makers)
+                .total
+        };
+        Price {
+            buy: quote(true, 1),
+            sell: quote(false, self.npc_sale_limit(e, who, item, 1, played)),
         }
     }
 
@@ -1632,6 +1713,50 @@ mod tests {
             original: Some(old),
             quoted,
         }
+    }
+
+    #[test]
+    fn one_read_of_the_book_prices_each_viewer_without_their_own_orders() {
+        let (mut m, mut e, path) = setup("best-offers");
+        m.config.dynamic.enabled = false;
+        m.config.items.insert(
+            ITEM.into(),
+            Price {
+                buy: 1_000,
+                sell: 0,
+            },
+        );
+        post(&mut m, &mut e, 2, false, 1, 180);
+        post(&mut m, &mut e, 2, false, 1, 181);
+        post(&mut m, &mut e, 3, false, 1, 190);
+        post(&mut m, &mut e, 1, true, 1, 100);
+        post(&mut m, &mut e, 4, true, 1, 90);
+        let best = e.orders.best_offers(e.now);
+        // Buy from the cheapest other seller, sell to the best other bid, less 3% tax.
+        for (who, buy, sell) in [(1, 180, 88), (2, 190, 97), (3, 180, 97), (4, 180, 97)] {
+            let price = m.unit_prices_over(&e, &best, who, ITEM, 0);
+            assert_eq!((price.buy, price.sell), (buy, sell), "viewer {who}");
+        }
+        fs::remove_dir_all(path).ok();
+    }
+
+    #[test]
+    fn a_steady_offer_under_the_market_price_is_no_price_change() {
+        let (mut m, mut e, path) = setup("steady-offer");
+        m.config.items.insert(
+            ITEM.into(),
+            Price {
+                buy: 1_000,
+                sell: 0,
+            },
+        );
+        post(&mut m, &mut e, 2, false, 1, 50);
+        let now = e.now;
+        for minute in 0..4 {
+            m.tick_with_orders(now + minute * 60_000, Some(&e));
+        }
+        assert_eq!(m.change(ITEM, now + 3 * 60_000, 60), Some(0.0));
+        fs::remove_dir_all(path).ok();
     }
 
     #[test]

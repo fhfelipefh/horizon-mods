@@ -633,3 +633,8 @@ server is the owners' decision.
 ### 0.39.2
 
 - New `/guide`: a chest menu that explains every part of the SMP, topic by topic, with each command and what it does. No mod API change.
+
+### 0.40.0
+
+- The `market.orders.min_order_coins` setting is gone: orders from 1 coin are taken. A config that
+  still has it gets one warning at start.
