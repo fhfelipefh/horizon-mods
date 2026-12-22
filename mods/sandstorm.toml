@@ -22,15 +22,15 @@ authors = ["fhfelipefh"]
 owners = ["fhfelipefh"]
 owner_ids = [62291929]
 license = "CC0-1.0"
-source = "https://github.com/fhfelipefh/SandStorm/tree/horizon-v0.1.0/horizon"
+source = "https://github.com/fhfelipefh/SandStorm/tree/horizon-v0.1.1/horizon"
 icon = "icons/sandstorm.png"
 categories = ["adventure", "technology"]
 tags = ["survival", "desert", "machines"]
 
 [[versions]]
-version = "0.1.0"
+version = "0.1.1"
 published = "2026-12-22"
 game = "26.3"
-file = "sandstorm-0.1.0.hmod"
-sha256 = "3685a099ec454cdc588b9844f8105d5be520898c17234888100a1933213f4bce"
+file = "sandstorm-0.1.1.hmod"
+sha256 = "0bd9e03acea66d129864d5c058d06d41d3227fe96b69c5eb34b42d80d4246901"
 changelog = "First release."
