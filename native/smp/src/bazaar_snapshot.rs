@@ -108,6 +108,7 @@ fn fixture() -> Smp {
         auction: Some(auction),
         report: None,
         shop: Default::default(),
+        guide_menus: Default::default(),
         navigation: Default::default(),
         market_menus: Default::default(),
         rtp_menus: Default::default(),

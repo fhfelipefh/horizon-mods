@@ -22,7 +22,8 @@ use crate::worker::{Asker, Tuning, Worker};
 pub struct MenuView {
     pub window: i32,
     pub filter: Filter,
-    pub page: u32,
+    pub previous: Option<u32>,
+    pub next: Option<u32>,
 }
 
 /// A container a player has open, and what it held when they opened it.
