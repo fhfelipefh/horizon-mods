@@ -1333,9 +1333,9 @@ fn check_search_commands(host: &mut MenuHost) {
                 .any(|(_, s)| s.as_ref().is_some_and(|s| s.item().id(host) == DIAMOND)),
             "{root}"
         );
-        assert_eq!(host.name(45), "Back to Game");
-        host.click(45);
-        assert!(host.chest.is_none(), "{root} back");
+        // A search opened by command has no Back button.
+        assert_eq!(host.name(45), " ");
+        host.dismiss();
 
         host.run(&format!("{root} search"));
         assert!(host.chest.is_none());
@@ -1373,9 +1373,7 @@ fn check_search_commands(host: &mut MenuHost) {
             host.command(&format!("{root} {command}"));
             assert_eq!(host.current().title, target.title);
             assert_eq!(host.current().items[..45], target.items[..45]);
-            assert_eq!(host.name(45), "Back to Game");
-            host.click(45);
-            assert!(host.chest.is_none());
+            assert_eq!(host.name(45), " ");
         }
     }
     host.reset();
@@ -1437,17 +1435,13 @@ fn check_catalog_navigation(host: &mut MenuHost) {
         host.current() == &home,
         "a fresh command starts on All Items"
     );
-    assert_eq!(host.name(45), "Back to Game");
+    assert_eq!(host.name(45), " ");
     host.dismiss();
     host.command("orders");
     assert!(host.current().title.starts_with("Player Trades"));
-    assert_eq!(host.name(45), "Back to Game");
-    host.click(45);
-    assert!(host.chest.is_none());
+    assert_eq!(host.name(45), " ");
     host.command("market diamond");
-    assert_eq!(host.name(36), "Back to Game");
-    host.click(36);
-    assert!(host.chest.is_none());
+    assert_eq!(host.name(36), " ");
     host.reset();
 }
 
@@ -1721,7 +1715,7 @@ fn special_category_and_removable_loader_favorite_survive_market_reload() {
     host.dismiss();
     host.command("market");
     assert!(host.current().title.starts_with("Market"));
-    assert_eq!(host.name(45), "Back to Game");
+    assert_eq!(host.name(45), " ");
     host.click(8);
     let loader = (0..2).find(|&i| host.name(i) == "Chunk Loader").unwrap();
     host.right(loader);
@@ -1800,8 +1794,7 @@ fn loader_checkout_delivers_a_distinct_resellable_stack_once() {
     assert_eq!(balance(), locked_balance);
     host.click(18);
     host.command("chunkloader");
-    host.click(18);
-    assert!(host.chest.is_none());
+    host.dismiss();
     assert_eq!(host.chat.len(), messages);
     host.creative = false;
     host.command("market search chunk loader");
@@ -1844,9 +1837,8 @@ fn dump_bazaar_menus_snapshot() {
     check_auction_controls(&mut host);
     for command in ["market", "ah"] {
         host.command(command);
-        assert_eq!(host.name(45), "Back to Game");
-        host.click(45);
-        assert!(host.chest.is_none());
+        assert_eq!(host.name(45), " ");
+        host.dismiss();
     }
     for (qty, count, presets) in [
         (1, "1 Diamond", 0),
@@ -1912,7 +1904,7 @@ fn dump_bazaar_menus_snapshot() {
     );
     host.click(27);
     host.command("ah sell 20001 64");
-    assert_eq!(host.name(27), "Back to Game");
+    assert_eq!(host.name(27), " ");
     assert!(
         host.lore(31).iter().any(|line| line.contains("313c")),
         "{:?}",
@@ -3550,13 +3542,17 @@ fn dump_bazaar_menus_snapshot() {
             6 => 45,
             rows => panic!("unexpected row count {rows}"),
         };
-        let cell = slots.iter().find(|c| c["slot"] == back).unwrap();
-        assert!(
-            cell["name"].as_str().unwrap().starts_with("Back to "),
-            "{}",
-            screen["id"]
-        );
-        assert_eq!(cell["item"], "minecraft:arrow");
+        // A root screen keeps a blank pane there; a Back control is an arrow.
+        if let Some(cell) = slots.iter().find(|c| c["slot"] == back)
+            && cell["name"].as_str().is_some_and(|n| n.trim() != "")
+            && cell["item"] == "minecraft:arrow"
+        {
+            assert!(
+                cell["name"].as_str().unwrap().starts_with("Back to "),
+                "{}",
+                screen["id"]
+            );
+        }
     }
     checks.push(check(
         "Shared selectors",
@@ -3566,7 +3562,7 @@ fn dump_bazaar_menus_snapshot() {
     checks.push(check(
         "Shared Back controls",
         screens.len() >= 24,
-        "Each captured screen has a Back arrow at the start of its footer",
+        "A Back arrow at the start of a footer names where it returns",
     ));
     checks.push(check(
         "Styled feedback",
@@ -3587,4 +3583,35 @@ fn dump_bazaar_menus_snapshot() {
     if let Ok(path) = std::env::var("SMP_MENU_DUMP_PATH") {
         std::fs::write(path, serde_json::to_vec_pretty(&dump).unwrap()).unwrap();
     }
+}
+
+#[test]
+fn a_rejected_sign_update_is_not_activity() {
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut host = MenuHost::default();
+    let who = 0x51_6e;
+    let id = Identifier::parse("minecraft:sign_update").unwrap();
+    let packet = mod_api::ClientPacket::new(id, None);
+    let mut body = b"not a sign we showed".to_vec();
+    let mut event = mod_api::ServerboundPacketBodyEvent {
+        player: who,
+        packet: &packet,
+        body: &mut body,
+        cancelled: false,
+    };
+    let flow = crate::Mod.serverbound_packet_body(&mut host, &mut event);
+    assert!(!matches!(flow, mod_api::Flow::Cancel));
+    assert!(!interacted(who));
+}
+
+#[test]
+fn a_loader_placed_but_not_registered_comes_back_when_mined() {
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut smp = fixture();
+    // Whatever refuses it here passed the check made before the placement.
+    smp.loaders.config.enabled = false;
+    let (dimension, pos) = ("minecraft:overworld", [71_000, 70, 71_000]);
+    assert!(!loaders::returns_device(dimension, pos));
+    assert!(loaders::register(&mut smp, Some(DUCKY), dimension.into(), pos).is_err());
+    assert!(loaders::returns_device(dimension, pos));
 }

@@ -8,11 +8,14 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 
 const HOUR: i64 = DAY_MS / 24;
 const WEEK: i64 = 7 * DAY_MS;
+/// The most of the audit one pass reads: its newest part, as only a week counts.
+const MAX_READ: u64 = 64 << 20;
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Checkpoint {
     // One last successful trade per (item, UUID), independent of side or venue.
     players: BTreeMap<String, BTreeMap<String, i64>>,
@@ -21,11 +24,19 @@ struct Checkpoint {
     tail: Vec<u8>,
 }
 
+/// A finished replay, and whether its checkpoint differs from the saved one.
+type Replayed = (Checkpoint, bool);
+
 #[derive(Default)]
 pub(super) struct Popular {
     dir: PathBuf,
     data: Checkpoint,
     hour: Option<i64>,
+    /// The replay under way. It reads the audit on its own thread, so the
+    /// SMP's lock is never held for that. The thread writes nothing.
+    job: Option<JoinHandle<Replayed>>,
+    /// Counts the replays taken in, so menus know when to count again.
+    pub(super) generation: u64,
 }
 
 impl Economy {
@@ -61,67 +72,102 @@ impl Economy {
 
 impl Popular {
     pub(super) fn open(dir: &Path) -> Self {
-        let data = read_json(&dir.join("popular.json")).unwrap_or_default();
-        let mut popular = Self {
+        let data: Checkpoint = read_json(&dir.join("popular.json")).unwrap_or_default();
+        // The glue supplies the world clock only after open. Bootstrap from
+        // the audit clock and expire idle time on the first tick.
+        let job = Some(start(dir, data.clone(), None));
+        Self {
             dir: dir.to_owned(),
             data,
             hour: None,
-        };
-        // The glue supplies the world clock only after open. Bootstrap from
-        // the audit clock and expire idle time on the first tick.
-        popular.update(None);
-        popular
+            job,
+            generation: 0,
+        }
     }
 
     pub(super) fn refresh(&mut self, now: i64) {
+        if self.job.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.take_in();
+        }
         let hour = now.div_euclid(HOUR);
-        if self.hour != Some(hour) && !self.dir.as_os_str().is_empty() {
+        if self.hour != Some(hour) && self.job.is_none() && !self.dir.as_os_str().is_empty() {
             self.hour = Some(hour);
-            self.update(Some(now));
+            self.job = Some(start(&self.dir, self.data.clone(), Some(now)));
         }
     }
 
-    fn update(&mut self, now: Option<i64>) {
-        let before = (self.data.offset, self.data.tail.clone());
-        let latest = match self.data.replay(&self.dir.join("audit.log")) {
-            Ok(latest) => latest,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                self.data.offset = 0;
-                self.data.tail.clear();
-                None
+    fn take_in(&mut self) {
+        match self.job.take().map(JoinHandle::join) {
+            Some(Ok((data, changed))) => {
+                self.data = data;
+                self.generation += 1;
+                if changed && let Err(err) = save_json(&self.dir.join("popular.json"), &self.data) {
+                    log::warn!("[smp] Popular checkpoint: {err}");
+                }
             }
-            Err(err) => {
-                log::warn!("[smp] Popular audit: {err}");
-                return;
-            }
-        };
-        let mut changed = self.data.offset != before.0 || self.data.tail != before.1;
-        if let Some(time) = now.or(latest) {
-            let cutoff = time.saturating_sub(WEEK);
-            self.data.players.retain(|_, players| {
-                let len = players.len();
-                players.retain(|_, last| *last > cutoff);
-                changed |= players.len() != len;
-                !players.is_empty()
-            });
+            Some(Err(_)) => log::warn!("[smp] Popular audit: the replay stopped"),
+            None => {}
         }
-        if changed && let Err(err) = save_json(&self.dir.join("popular.json"), &self.data) {
-            log::warn!("[smp] Popular checkpoint: {err}");
-        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn wait(&mut self) {
+        self.take_in();
     }
 }
 
+fn start(dir: &Path, data: Checkpoint, now: Option<i64>) -> JoinHandle<Replayed> {
+    let dir = dir.to_owned();
+    std::thread::spawn(move || update(&dir, data, now))
+}
+
+fn update(dir: &Path, mut data: Checkpoint, now: Option<i64>) -> Replayed {
+    let before = (data.offset, data.tail.clone());
+    let latest = match data.replay(&dir.join("audit.log"), MAX_READ) {
+        Ok(latest) => latest,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            data.offset = 0;
+            data.tail.clear();
+            None
+        }
+        Err(err) => {
+            log::warn!("[smp] Popular audit: {err}");
+            return (data, false);
+        }
+    };
+    let mut changed = data.offset != before.0 || data.tail != before.1;
+    if let Some(time) = now.or(latest) {
+        let cutoff = time.saturating_sub(WEEK);
+        data.players.retain(|_, players| {
+            let len = players.len();
+            players.retain(|_, last| *last > cutoff);
+            changed |= players.len() != len;
+            !players.is_empty()
+        });
+    }
+    (data, changed)
+}
+
 impl Checkpoint {
-    fn replay(&mut self, path: &Path) -> io::Result<Option<i64>> {
+    fn replay(&mut self, path: &Path, limit: u64) -> io::Result<Option<i64>> {
         let mut file = File::open(path)?;
         let mut tail = vec![0; self.tail.len()];
         file.seek(SeekFrom::Start(
             self.offset.saturating_sub(tail.len() as u64),
         ))?;
-        if file.read_exact(&mut tail).is_err() || tail != self.tail {
-            file.rewind()?;
-        }
+        let resume = if file.read_exact(&mut tail).is_err() || tail != self.tail {
+            0
+        } else {
+            self.offset
+        };
+        let floor = file.metadata()?.len().saturating_sub(limit);
+        // A skip lands inside a line: the byte before tells, and it is dropped.
+        let skip = floor > resume;
+        file.seek(SeekFrom::Start(if skip { floor - 1 } else { resume }))?;
         let mut reader = BufReader::new(file);
+        if skip {
+            reader.read_until(b'\n', &mut Vec::new())?;
+        }
         let mut latest = None;
         let mut pending: Option<Value> = None;
         let mut paid = false;
@@ -275,7 +321,9 @@ mod tests {
             ..Default::default()
         };
         e.settle_orders(Orders::default(), change).unwrap();
+        e.popular.wait();
         e.save().unwrap();
+        e.popular.wait();
         assert_eq!(e.popular("stone"), 2);
         e.now = 1;
         e.adjust("sell 12 stone", 1, 12, "").unwrap();
@@ -284,6 +332,7 @@ mod tests {
         assert_eq!(e.popular("apple"), 0);
         e.now = HOUR;
         e.save().unwrap();
+        e.popular.wait();
         assert_eq!(
             e.popular_items().collect::<Vec<_>>(),
             [("apple", 1), ("stone", 2)]
@@ -291,12 +340,15 @@ mod tests {
         drop(e);
         fs::remove_file(dir.join("audit.log")).unwrap();
         let mut e = Economy::open(&dir, Default::default()).unwrap();
+        e.popular.wait();
         e.now = WEEK;
         assert_eq!(e.popular("stone"), 1);
         e.save().unwrap();
+        e.popular.wait();
         assert_eq!(e.popular("stone"), 1);
         e.now += HOUR;
         e.save().unwrap();
+        e.popular.wait();
         assert_eq!(e.popular_items().count(), 0);
     }
 
@@ -320,6 +372,7 @@ mod tests {
             .unwrap();
         drop(e);
         let mut e = Economy::open(&dir, Default::default()).unwrap();
+        e.popular.wait();
         assert_eq!(
             e.popular_items().collect::<Vec<_>>(),
             [("coal", 2), ("iron", 2)]
@@ -327,7 +380,28 @@ mod tests {
         e.record(json!({"kind":"sell 4 iron","to":uuid_string(3)}))
             .unwrap();
         drop(e);
-        let e = Economy::open(&dir, Default::default()).unwrap();
+        let mut e = Economy::open(&dir, Default::default()).unwrap();
+        e.popular.wait();
         assert_eq!(e.popular("iron"), 3);
+    }
+
+    #[test]
+    fn a_long_audit_is_read_from_its_newest_part_on() {
+        let (dir, mut e) = world("bounded");
+        let sale = |item: &str| json!({"kind":format!("sell 1 {item}"),"to":uuid_string(1)});
+        for item in ["old", "new"] {
+            e.record(sale(item)).unwrap();
+        }
+        e.audit.sync();
+        let path = dir.join("audit.log");
+        let text = fs::read_to_string(&path).unwrap();
+        let newest = text.lines().last().unwrap().len() as u64 + 1;
+        // Exactly the newest line, then a limit that cuts into the older one.
+        for limit in [newest, newest + 5] {
+            let mut data = Checkpoint::default();
+            data.replay(&path, limit).unwrap();
+            assert_eq!(data.players.keys().collect::<Vec<_>>(), ["new"], "{limit}");
+            assert_eq!(data.offset, text.len() as u64);
+        }
     }
 }

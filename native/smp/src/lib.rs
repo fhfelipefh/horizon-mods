@@ -266,7 +266,6 @@ impl Hooks for Mod {
         if event.packet.id.path() != "sign_update" {
             return Flow::Continue;
         }
-        glue::interaction(event.player);
         cancel(glue::sign_reply(&Game::new(host), event.player, event.body))
     }
 

@@ -1293,18 +1293,23 @@ impl Market {
         let config = &self.config.orders;
         let owner = uuid_string(me.uuid);
         let remaining = qty - q.qty;
-        let crossing = q.qty > 0;
+        // A quote that changed since it was shown needs a new confirmation,
+        // also when nothing would fill now and the order would only rest.
         if let Submission::Command(command) = submission
-            && (crossing || value >= 10_000)
-            && !pending.is_some_and(|p| p.matches(&order, command, crossing, e.now))
+            && (q.qty > 0
+                || value >= 10_000
+                || pending
+                    .as_ref()
+                    .is_some_and(|p| p.changed(&order, command, &q)))
+            && !pending.is_some_and(|p| p.matches(&order, command, &q, e.now))
         {
             let confirmation = Confirmation {
                 order,
                 command: command.to_owned(),
-                crossing,
+                quote: q,
                 created_ms: e.now,
             };
-            let preview = confirmation.preview(e, value, &q);
+            let preview = confirmation.preview(e, value);
             self.pending_orders.insert(me.uuid, confirmation);
             return Ok(preview);
         }
@@ -1414,21 +1419,27 @@ impl Market {
 pub(crate) struct Confirmation {
     order: NewOrder,
     command: String,
-    crossing: bool,
+    quote: Quote,
     created_ms: i64,
 }
 
 impl Confirmation {
-    fn matches(&self, order: &NewOrder, command: &str, crossing: bool, now: i64) -> bool {
-        // A preview of a resting order cannot authorize a new immediate fill.
+    fn matches(&self, order: &NewOrder, command: &str, quote: &Quote, now: i64) -> bool {
+        // As in the menus, only the fill that was shown is authorized.
         &self.order == order
             && self.command == command
-            && (self.crossing || !crossing)
+            && &self.quote == quote
             && (0..=15_000).contains(&now.saturating_sub(self.created_ms))
     }
 
-    fn preview(&self, e: &Economy, value: i64, quote: &Quote) -> Vec<Out> {
+    fn changed(&self, order: &NewOrder, command: &str, quote: &Quote) -> bool {
+        // The same command can mean another order by now: `hand` is what is held.
+        self.command == command && (&self.order != order || &self.quote != quote)
+    }
+
+    fn preview(&self, e: &Economy, value: i64) -> Vec<Out> {
         let o = &self.order;
+        let quote = &self.quote;
         let side = if o.buy { "Buy" } else { "Sell" };
         let limit = e.money(o.price);
         let mut out = vec![Out::Styled(
@@ -1440,7 +1451,7 @@ impl Confirmation {
             ),
             "gold",
         )];
-        if self.crossing {
+        if quote.qty > 0 {
             out.push(Out::Styled(
                 format!("Fill now · {} for {}", quote.qty, e.money(quote.total)),
                 quote.amount_color(),
@@ -2007,6 +2018,25 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_for_another_held_item_asks_again_instead_of_resting() {
+        let (mut m, mut e, _) = setup("confirm-hand");
+        post(&mut m, &mut e, 1, false, 2, 180);
+        let mut bag = Inventory::new(0);
+        let cmd = "order buy hand 2 190";
+        let place = |m: &mut Market, e: &mut Economy, bag: &mut Inventory, item| {
+            m.place(e, &player(2), bag, order(true, item, 2, 190), cmd, 0)
+                .unwrap()
+        };
+        place(&mut m, &mut e, &mut bag, ITEM);
+        // The market sells stone above this limit, so the order would only rest.
+        place(&mut m, &mut e, &mut bag, STONE);
+        assert_eq!(e.balance(2), 100_000);
+        assert!(e.orders.bids.is_empty());
+        place(&mut m, &mut e, &mut bag, STONE);
+        assert_eq!(e.balance(2), 99_620);
+    }
+
+    #[test]
     fn confirmed_bid_sweeps_asks_and_market_then_escrows_only_the_rest() {
         let (mut m, mut e, _) = setup("confirm-buy");
         post(&mut m, &mut e, 1, false, 2, 195);
@@ -2032,6 +2062,24 @@ mod tests {
     }
 
     #[test]
+    fn a_repeat_after_the_shown_fill_is_gone_asks_again_instead_of_resting() {
+        let (mut m, mut e, _) = setup("confirm-gone");
+        post(&mut m, &mut e, 1, false, 2, 180);
+        let mut bag = Inventory::new(0);
+        let bid = order(true, ITEM, 2, 190);
+        let cmd = "order buy diamond 2 190";
+        m.place(&mut e, &player(2), &mut bag, bid.clone(), cmd, 0)
+            .unwrap();
+        m.buy(&mut e, &player(3), &mut Inventory::new(0), &[ITEM, "2"]);
+        m.place(&mut e, &player(2), &mut bag, bid.clone(), cmd, 0)
+            .unwrap();
+        assert_eq!(e.balance(2), 100_000);
+        assert!(e.orders.bids.is_empty());
+        m.place(&mut e, &player(2), &mut bag, bid, cmd, 0).unwrap();
+        assert_eq!(e.balance(2), 99_620);
+    }
+
+    #[test]
     fn confirmation_requotes_after_the_offer_is_taken_and_respects_the_limit() {
         let (mut m, mut e, _) = setup("confirm-requote");
         post(&mut m, &mut e, 1, false, 2, 180);
@@ -2042,6 +2090,11 @@ mod tests {
             .unwrap();
         m.buy(&mut e, &player(3), &mut Inventory::new(0), &[ITEM, "2"]);
         post(&mut m, &mut e, 1, false, 1, 190);
+        // The repeat shows what would fill now instead of accepting it.
+        m.place(&mut e, &player(2), &mut bag, bid.clone(), cmd, 0)
+            .unwrap();
+        assert_eq!(e.orders.waiting(2), 0);
+        assert_eq!(e.balance(2), 100_000);
         m.place(&mut e, &player(2), &mut bag, bid, cmd, 0).unwrap();
         assert_eq!(e.orders.waiting(2), 1);
         assert_eq!(e.orders.bids[&3].escrow_coins, 200);

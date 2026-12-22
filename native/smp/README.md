@@ -174,7 +174,7 @@ and the head opens My Trades. The mailbox stays visible on Market, My Trades and
 Left-click to claim what fits or right-click to view deliveries. Use the spyglass to search, the bookshelf to
 choose a category and the hopper to filter or sort. In Categories, the compass goes back to
 All Items. The gold arrows wrap between pages.
-Back returns to the previous menu and page. Opening a menu by command starts a new visit with Back to Game.
+Back returns to the previous menu and page. A menu opened by command has no Back button: Esc closes it.
 Market, My Trades and Auction House remember favorites and sorting. Filters and searches last for one visit.
 
 **My Trades** shows orders, listings and leading bids together. The bell filters by trade
@@ -671,4 +671,6 @@ server is the owners' decision.
 - Set `market.recipe_sell` to `true` to link NPC payouts for crafted items to their ingredients.
   Reversible storage conversions retain full value. Other recipes use `market.recipe_salvage_percent`
   (default 85, range 1–100). The feature defaults to off.
+  A container the recipe hands back (milk bucket, honey bottle) comes off the value, and a crafted
+  item never pays more than its own sell price at the base price.
 - New `/guide`: a chest menu that explains every part of the SMP, topic by topic, with each command and what it does. No mod API change.

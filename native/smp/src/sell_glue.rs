@@ -310,12 +310,21 @@ fn render(
     } else {
         game.with_lore(preview, &lore)
     });
-    let label = match delivery {
-        Some((_, from)) => format!("Back to {}", from.label()),
-        None => "Back to Game".into(),
-    };
-    let back = game.button(crate::smp_style::icons::NAV, &label, "white");
-    view[CANCEL] = Some(game.with_lore(back, &[("Cancel · Return all items".into(), "red")]));
+    view[CANCEL] = Some(match delivery {
+        Some((_, from)) => {
+            let label = format!("Back to {}", from.label());
+            let back = game.button(crate::smp_style::icons::NAV, &label, "white");
+            game.with_lore(back, &[("Cancel · Return all items".into(), "red")])
+        }
+        None => game.with_lore(
+            game.button(
+                crate::smp_style::icons::CLOSE,
+                "Cancel (return all items)",
+                "red",
+            ),
+            &[("Closes the menu without selling".into(), "gray")],
+        ),
+    });
     (view, quote)
 }
 
@@ -1222,16 +1231,16 @@ mod tests {
                 "minecraft:emerald"
             );
             let arrow = shown[45].as_ref().unwrap();
-            assert_eq!(host.item_id(arrow), "minecraft:arrow");
+            assert_eq!(host.item_id(arrow), "minecraft:barrier");
             let patch = arrow.components().unwrap().as_nbt();
             assert_eq!(
                 patch.get(&"minecraft:custom_name".into()),
-                Some(&Tag::String("white:Back to Game".into()))
+                Some(&Tag::String("red:Cancel (return all items)".into()))
             );
             assert_eq!(
                 patch.get(&"minecraft:lore".into()),
                 Some(&Tag::List(vec![Tag::String(
-                    "red:Cancel · Return all items".into()
+                    "gray:Closes the menu without selling".into()
                 )]))
             );
 

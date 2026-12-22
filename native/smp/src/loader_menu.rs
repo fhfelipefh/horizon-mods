@@ -23,7 +23,6 @@ enum Action {
     Purchase(i64),
     Market(Box<trading::Frame>),
     Withdraw(u64),
-    Close,
 }
 
 struct Menu {
@@ -223,11 +222,6 @@ fn list(game: &mut Game<'_>, smp: &mut Smp, who: u128, page: usize) -> Result<()
         let (_, item) = summary(game, loaders, smp.economy.as_ref().unwrap(), id, unit);
         menu.set(18 + i, item, Some(Action::Open(id)));
     }
-    menu.set(
-        menu.items.len() - 9,
-        trading::back(game, "Game"),
-        Some(Action::Close),
-    );
     menu.show(game, smp, who)
 }
 
@@ -322,8 +316,6 @@ pub(in crate::glue) fn offer(
             trading::back(game, &frame.label(smp)),
             Some(Action::Market(Box::new(frame))),
         );
-    } else {
-        menu.set(18, trading::back(game, "Game"), Some(Action::Close));
     }
     trading::retire(smp, who);
     menu.show(game, smp, who)
@@ -506,8 +498,6 @@ pub(super) fn panel(game: &mut Game<'_>, smp: &mut Smp, who: u128, id: u64) -> R
             trading::back(game, "Chunk Loaders"),
             Some(Action::List(index / PER_PAGE)),
         );
-    } else {
-        menu.set(18, trading::back(game, "Game"), Some(Action::Close));
     }
     menu.show(game, smp, who)
 }
@@ -553,7 +543,6 @@ fn deposit(smp: &mut Smp, who: u128, id: u64, fuel: Deposit) -> Result<u64, Stri
 fn handle(game: &mut Game<'_>, smp: &mut Smp, who: u128, action: Action) -> Result<(), String> {
     let payer = smp_store::uuid_string(who);
     let id = match action {
-        Action::Close => return Ok(()),
         Action::Market(frame) => {
             if smp.switches.on(Part::Economy)
                 && smp.switches.on(Part::Market)
