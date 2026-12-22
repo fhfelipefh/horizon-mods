@@ -3786,3 +3786,31 @@ fn dump_bazaar_menus_snapshot() {
         std::fs::write(path, serde_json::to_vec_pretty(&dump).unwrap()).unwrap();
     }
 }
+
+#[test]
+fn order_mail_stays_claimable_while_orders_are_closed() {
+    use mod_api::__private::{ModPhase, PhaseOwner};
+    mod_api::__private::initialize().unwrap();
+    let _phase = PhaseOwner::scope(ModPhase::World);
+    let _serial = STATE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut smp = fixture();
+    smp.claims = Claims::open(
+        &audit_path().with_extension("closed-claims"),
+        Default::default(),
+    );
+    smp.market.config.orders.enabled = false;
+    let mut host = MenuHost::new(&smp);
+    let _restore = RestoreState {
+        previous: STATE.lock().unwrap_or_else(|e| e.into_inner()).replace(smp),
+        busy: BUSY.load(Ordering::Acquire),
+    };
+    let closed = |host: &MenuHost| {
+        host.chat
+            .iter()
+            .any(|line| line.plain().contains("Orders are closed."))
+    };
+    host.run("order claim");
+    assert!(!closed(&host));
+    host.run("order buy diamond 1 1");
+    assert!(closed(&host));
+}
