@@ -108,6 +108,7 @@ fn fixture() -> Smp {
         auction: Some(auction),
         report: None,
         shop: Default::default(),
+        guide_menus: Default::default(),
         navigation: Default::default(),
         market_menus: Default::default(),
         rtp_menus: Default::default(),
@@ -1835,6 +1836,17 @@ fn restricted_claim_refuses_both_home_commands_and_cancels_warmups() {
             &mut Vec::new(),
         );
         assert!(p.pending.is_empty());
+        // With claims switched off their rules no longer apply.
+        let op = Player {
+            uuid: MOTCH,
+            name: "Motch".into(),
+            may: crate::smp_perm::Grants::at_level(3),
+        };
+        s.switches.command(&op, 0, "smp off claims");
+    });
+    host.run("sethome farm");
+    with_smp(|s| {
+        assert_eq!(s.places.as_ref().unwrap().homes_of(DUCKY).len(), 1);
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
