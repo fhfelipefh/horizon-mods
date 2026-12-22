@@ -4270,6 +4270,10 @@ fn switched(
                 }
             }
             Part::Claims => {
+                // Homes can be set anywhere meanwhile: check them again once claims are back.
+                if let Ok(c) = &mut smp.claims {
+                    c.mark_homes_dirty();
+                }
                 for (uuid, _) in smp.claim_menus.drain() {
                     if game.is_local_player(uuid) {
                         game.native_close_menu(uuid);
