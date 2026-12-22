@@ -1878,6 +1878,7 @@ fn restricted_claim_refuses_both_home_commands_and_cancels_warmups() {
 #[test]
 fn a_saved_high_demand_sort_stays_readable_by_older_builds() {
     let dir = audit_path().with_extension("demand-prefs");
+    std::fs::create_dir_all(&dir).unwrap();
     let mut menus = smp_market_menu::Menus::default();
     menus.change_profile(DUCKY).sort = smp_market_menu::Sort::Demand;
     trading::save_menus(&dir, &mut menus);
