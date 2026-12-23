@@ -22,10 +22,18 @@ authors = ["fhfelipefh"]
 owners = ["fhfelipefh"]
 owner_ids = [62291929]
 license = "CC0-1.0"
-source = "https://github.com/fhfelipefh/SandStorm/tree/horizon-v0.1.5/horizon"
+source = "https://github.com/fhfelipefh/SandStorm/tree/horizon-v0.1.6/horizon"
 icon = "icons/sandstorm.png"
 categories = ["adventure", "technology"]
 tags = ["survival", "desert", "machines"]
+
+[[versions]]
+version = "0.1.6"
+published = "2026-12-23"
+game = "26.4.1"
+file = "sandstorm-0.1.6.hmod"
+sha256 = "913db7a1b45aca2482c84372ae06bb679aa5a83ba9ad79ccbe54bfb71cbffa2e"
+changelog = "Works on the Nightly of 2026-12-23 (Minecraft 26.4.1)."
 
 [[versions]]
 version = "0.1.5"
