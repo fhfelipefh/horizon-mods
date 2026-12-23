@@ -22,10 +22,18 @@ authors = ["fhfelipefh"]
 owners = ["fhfelipefh"]
 owner_ids = [62291929]
 license = "CC0-1.0"
-source = "https://github.com/fhfelipefh/SandStorm/tree/horizon-v0.1.3/horizon"
+source = "https://github.com/fhfelipefh/SandStorm/tree/horizon-v0.1.4/horizon"
 icon = "icons/sandstorm.png"
 categories = ["adventure", "technology"]
 tags = ["survival", "desert", "machines"]
+
+[[versions]]
+version = "0.1.4"
+published = "2026-12-23"
+game = "26.3"
+file = "sandstorm-0.1.4.hmod"
+sha256 = "4c64bc7b79da77ab505570882e85daa070ce7f5f7b47aa499843c289c8404429"
+changelog = "Machine screen labels, suit module tooltip, steed and mounting behavior."
 
 [[versions]]
 version = "0.1.3"
